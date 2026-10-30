@@ -1,18 +1,37 @@
 # Pico e-Paper Cloud
 
-Raspberry Pi Pico 2 W と Waveshare Pico-ePaper-2.66 を動作確認し、Cloudflare Worker 経由で端末の状態と表示メッセージをやりとりするプロジェクトです。
+Raspberry Pi Pico 2 W と Waveshare Pico-ePaper-2.66-B を横向きで使い、Cloudflare Worker とスマートフォンのQR読み取りでペアリングするプロジェクトです。
 
-## いま接続されている機器
+## Picoへ転送して起動する
 
-USB上で `RP2350` と表示され、`INFO_UF2.TXT` は `Model: Raspberry Pi RP2350` でした。Pico 2 WのBOOTSELドライブへMicroPython 1.29.0を書き込み、`/dev/cu.usbmodem3101` でUSBシリアルを確認しました。
+Pico 2 Wは2.4GHz Wi-Fiを使います。5GHz専用SSIDでは接続できません。
 
-Pico 2 WのWi-Fiは2.4GHz帯です。5GHz専用SSIDでは接続できません。
+1. PicoをBOOTSELモードにして、[MicroPython Pico 2 W firmware](https://micropython.org/download/RPI_PICO2_W/) のUF2を `RP2350` ドライブへコピーします。
+2. Wi-Fi設定をローカルファイルへ用意します。
 
-## 配線
+   ```sh
+   cp pico/.env.example pico/.env
+   ```
 
-赤いノイズが出たため、接続中の画面を赤・黒・白の三色版「Pico-ePaper-2.66-B」として扱い、三色用ドライバに切り替えました。公式資料では同じ2.66インチに白黒版と赤黒白版があります。基板裏面の型番に `-B` があるか確認してください。[三色版](https://www.waveshare.com/wiki/Pico-ePaper-2.66-B) [白黒版](https://www.waveshare.com/wiki/Pico-ePaper-2.66)
+   `pico/.env` を開き、`WIFI_SSID` と `WIFI_PASSWORD` を入力してください。このファイルとPico上に作る `config.py` はGit管理対象外です。認証情報をチャットやGitHubへ貼らないでください。
 
-e-Paper基板はPicoへ直接装着する想定です。別配線にする場合:
+3. 転送ツールを一度だけインストールして、PicoをUSB接続します。
+
+   ```sh
+   python3 -m venv .venv
+   .venv/bin/pip install mpremote
+   python3 scripts/copy_to_pico.py
+   ```
+
+   スクリプトはPythonコード、ディスプレイドライバ、QRライブラリ、TLS証明書を転送し、`.env` から一時的に `config.py` を生成してPicoへコピーし、再起動します。Wi-Fiの値を端末へ表示したり、リポジトリ内へ生成したりしません。
+
+4. Wi-Fi接続後、PicoはWorkerへアクセスして端末用トークンを作り、画面にペアリングQRを表示します。スマートフォンでQRを読み取るとブラウザが開き、その端末が登録されます。QRは10分で期限切れになるため、必要ならCENTERボタンで更新してください。
+
+コードだけ転送する場合は `python3 scripts/copy_to_pico.py --code-only` を使えます。Wi-Fi設定前の画面には設定手順が表示されます。
+
+### 画面とスイッチ
+
+画面は296×152の横向きです。e-Paper基板はPicoへ直接装着する想定です。別配線の場合:
 
 | e-Paper | Pico 2 W |
 |---|---|
@@ -25,9 +44,7 @@ e-Paper基板はPicoへ直接装着する想定です。別配線にする場合
 | RST | GP12 |
 | BUSY | GP13 |
 
-### 5ポジションスイッチ
-
-一般的な5方向スイッチ基板の `UP / DOWN / LEFT / RIGHT / CENTER` 出力を使います。各出力を次へ接続し、スイッチ基板の `GND` をPicoのGNDへ接続してください。コード側で内部プルアップを使います。
+5方向スイッチ基板の独立出力 `UP / DOWN / LEFT / RIGHT / CENTER` は、各GPIOとGNDへ接続します。入力は内部プルアップです。
 
 | スイッチ出力 | GPIO | Pico物理ピン |
 |---|---:|---:|
@@ -37,58 +54,34 @@ e-Paper基板はPicoへ直接装着する想定です。別配線にする場合
 | RIGHT | GP17 | 22 |
 | CENTER | GP18 | 24 |
 
-GP14〜18はe-Paper配線と重ならない空きGPIOです。スイッチ基板によっては5つの独立出力ではなく、X/Yアナログ出力と押し込みスイッチのものがあります。その場合はX→GP26（物理31）、Y→GP27（物理32）、SW→GP18に変更し、`pico/main.py` の入力方式を変更してください。GPIOへ5Vを入力しないでください。アナログ電圧も0〜3.3Vの範囲にしてください。
-
-この表示器とWi-Fiを使う構成で、他に空いているGPIOはGP0〜7、GP19〜22、GP26〜28です。GP23〜25とGP29はPico 2 W内部の電源・無線関連に使われるため使いません。
-
-## Picoの準備
-
-1. PicoをBOOTSELモードにします（BOOTSELを押しながらUSBを接続）。
-2. [MicroPython Pico 2 W firmware](https://micropython.org/download/RPI_PICO2_W/) の UF2 を `RP2350` ドライブへコピーします。コピー後にドライブが消えて再起動します。
-3. `pico/config.py.example` を `pico/config.py` にコピーしてWi-Fi SSID/パスワードを入力します。設定ファイルはGit管理対象外です。
-4. `python3 -m venv .venv && .venv/bin/pip install mpremote` でUSBシリアル転送ツールを準備します。
-5. `.venv/bin/mpremote connect auto fs cp pico/lib/epaper_2in66_b.py :epaper_2in66_b.py` と `.venv/bin/mpremote connect auto fs cp pico/main.py :main.py` を実行します。Wi-Fi設定ファイルを作成した場合は `:config.py`、HTTPS用の信頼CA証明書を `pico/ca.pem` に用意した場合は `:ca.pem` にもコピーします。起動時に自動実行されます。
-6. 初回は画面の白黒チェック、起動表示、ボタン読み取り、Wi-Fi接続状況を表示します。USBシリアルログは `mpremote connect auto` で確認できます。
-
-Worker連携ではWi-Fi SSID/パスワードと `DEVICE_TOKEN` を `pico/config.py` に設定します。SSID/パスワードはこの例では空欄です。
+現在はCENTERでQR更新、ペアリング後はWorkerからメッセージを取得します。Wi-Fi前提で5方向入力をテレメトリに送信します。X/Yアナログ出力と押し込みスイッチのジョイスティックの場合は、X→GP26、Y→GP27、SW→GP18に配線して入力コードを変更してください。GPIOには0〜3.3Vを入力します。
 
 ## Cloudflare Worker
 
-Node.js/npmが必要です。
+Node.js/npmが必要です。ローカルWorkerは次のコマンドで起動します。
 
 ```sh
 npm install
 npx wrangler d1 migrations apply pico-epaper-db --local
-cp .dev.vars.example .dev.vars
 npm run dev
 ```
 
-`.dev.vars` にランダムなローカル用トークンを設定してください。Picoの `DEVICE_TOKEN` とブラウザ画面の入力欄にも同じ値を設定します（`.dev.vars` はGit除外済み）。
+ローカル確認: http://localhost:8787/ （疎通確認API: `/api/health`）。WorkerはD1に端末・ペアリング情報を保存し、端末トークンとスマートフォンの制御トークンのハッシュだけを保存します。QRのペアリングコードは一度だけ使えます。
 
-ローカル確認URL: http://localhost:8787/ （API: `/api/health`）。ローカル画面はWorkerの疎通確認用です。
+本番Worker: [https://pbl.s-t.work](https://pbl.s-t.work)。D1スキーマ更新後にWorkerをデプロイします。
 
-本番WorkerはSatoTakumiのCloudflareアカウントにデプロイ済みです: https://pbl.s-t.work （health: `/api/health`）。D1 `pico-epaper-db` と `0001_init.sql` も適用済みです。
-
-### Picoとの接続
-
-1. `pico/config.py.example` を `pico/config.py` にコピーします。
-2. `WIFI_SSID` と `WIFI_PASSWORD` に2.4GHz Wi-Fiの情報を記入します。
-3. 自分で長いランダム値を決め、`DEVICE_TOKEN` に記入します。ソース管理・チャットには貼らないでください。
-4. リポジトリ直下で `npx wrangler secret put DEVICE_TOKEN` を実行し、同じ値をCloudflareに保存します。WorkerのAPIはこの設定後に利用できます。
-5. Worker URLと設定済みの `config.py`、ドライバ、`main.py` をPicoへ転送します。`pico/ca.pem` に信頼ルートCA証明書も必要です。時計合わせ後、CENTERでWorkerのメッセージを読み、Web画面から送ったメッセージを表示します。端末は1分ごとにテレメトリを送信します。
-6. ブラウザで https://pbl.s-t.work を開き、同じトークンを入力して保存します。メッセージ送信と最新テレメトリ表示が使えます。
-
-トークンはCloudflare Worker secret、`pico/config.py`、ブラウザのローカルストレージにのみ設定し、GitHubへpushしないでください。Wi-Fi情報も同様です。
-
-端末は `/api/device/telemetry` に状態を送り、`/api/device/message` から画面メッセージを受け取ります。Workerの `/api/control/message` は認証済みリクエストのみ受け付けます。端末側HTTPS通信はCA証明書検証を必須にしています。WorkerのTLS証明書チェーンを発行した信頼ルートCAのPEMを `pico/ca.pem` として端末へ転送してください。Wi-Fi接続後にNTPで時計を合わせてから通信します。
+```sh
+npx wrangler d1 migrations apply pico-epaper-db --remote
+npm run deploy
+```
 
 ## GitHub
 
-ソースはGitHubのPrivateリポジトリで管理します: https://github.com/12r9p/pico-epaper-cloud
+ソースは[Private GitHubリポジトリ](https://github.com/12r9p/pico-epaper-cloud)で管理します。`pico/.env`、`pico/config.py`、`pico/device_token.txt`、`pico/ca.pem` はリポジトリへ追加しないでください。
 
-## 参照
+## 参考
 
-- [Waveshare Pico-ePaper-2.66 wiki](https://www.waveshare.com/wiki/Pico-ePaper-2.66)
+- [Waveshare Pico-ePaper-2.66-B](https://www.waveshare.com/wiki/Pico-ePaper-2.66-B)
 - [Waveshare MicroPython driver](https://github.com/waveshareteam/Pico_ePaper_Code)
-- [Raspberry Pi Pico 2 W datasheet](https://datasheets.raspberrypi.com/picow/pico-2-w-datasheet.pdf)
-- [MicroPython Pico 2 W firmware](https://micropython.org/download/RPI_PICO2_W/)
+- [uQR MicroPython library](https://github.com/JASchilz/uQR)
+- [Raspberry Pi Pico 2 W firmware](https://micropython.org/download/RPI_PICO2_W/)

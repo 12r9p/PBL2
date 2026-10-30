@@ -1,22 +1,24 @@
-import time
+import framebuf
+import machine
 import network
-from machine import Pin
-import ujson
+import ntptime
 import socket
 import ssl
-import ntptime
+import time
+import ujson
+import ubinascii
 
 try:
     import config
 except ImportError:
     class config:
-        WIFI_SSID = "Air"
-        WIFI_PASSWORD = "st23091tk"
-        WORKER_URL = ""
-        DEVICE_TOKEN = ""
+        WIFI_SSID = ""
+        WIFI_PASSWORD = ""
+        WORKER_URL = "https://pbl.s-t.work"
         TLS_CA_FILE = "ca.pem"
 
 from epaper_2in66_b import EPD_2in66_B
+from uQR import ERROR_CORRECT_M, QRCode
 
 BUTTON_PINS = {
     "UP": 14,
@@ -25,11 +27,14 @@ BUTTON_PINS = {
     "RIGHT": 17,
     "CENTER": 18,
 }
-buttons = {name: Pin(pin, Pin.IN, Pin.PULL_UP) for name, pin in BUTTON_PINS.items()}
-led = Pin("LED", Pin.OUT)
+LANDSCAPE_WIDTH = 296
+LANDSCAPE_HEIGHT = 152
+DEVICE_TOKEN_FILE = "device_token.txt"
+buttons = {name: machine.Pin(pin, machine.Pin.IN, machine.Pin.PULL_UP) for name, pin in BUTTON_PINS.items()}
+led = machine.Pin("LED", machine.Pin.OUT)
 
 
-def connect_wifi(timeout_s=20):
+def connect_wifi(timeout_s=30):
     if not config.WIFI_SSID:
         return False
     wlan = network.WLAN(network.STA_IF)
@@ -42,39 +47,43 @@ def connect_wifi(timeout_s=20):
     return wlan.isconnected()
 
 
-def https_json(method, path, payload=None):
-    """Small HTTPS client. Certificate verification is required for Worker calls."""
+def https_json(method, path, payload=None, token=None):
+    """Small HTTPS client with root certificate verification."""
     base = config.WORKER_URL.rstrip("/")
-    if not base.startswith("https://") or not config.DEVICE_TOKEN:
-        return None
+    if not base.startswith("https://"):
+        raise ValueError("WORKER_URL must use HTTPS")
     host = base[8:].split("/", 1)[0]
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.verify_mode = ssl.CERT_REQUIRED
-    if not config.TLS_CA_FILE:
-        raise ValueError("TLS_CA_FILE must point to a trusted root certificate")
     context.load_verify_locations(config.TLS_CA_FILE)
     raw = socket.socket()
-    raw.settimeout(10)
+    raw.settimeout(12)
     raw.connect((host, 443))
     conn = context.wrap_socket(raw, server_hostname=host)
-    body = ujson.dumps(payload) if payload is not None else ""
-    headers = "Authorization: Bearer {}\r\n".format(config.DEVICE_TOKEN)
+    body = ujson.dumps(payload).encode() if payload is not None else b""
+    headers = "User-Agent: Pico-ePaper/1.0\r\n"
+    if token:
+        headers += "Authorization: Bearer {}\r\n".format(token)
     if payload is not None:
         headers += "Content-Type: application/json\r\n"
-    request = "{} {} HTTP/1.1\r\nHost: {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n{}".format(
-        method, path, host, headers, len(body), body
-    )
-    conn.write(request.encode())
-    response = b""
-    while True:
-        part = conn.read(512)
-        if not part:
-            break
-        response += part
-    conn.close()
+    request = "{} {} HTTP/1.1\r\nHost: {}\r\n{}Content-Length: {}\r\nConnection: close\r\n\r\n".format(
+        method, path, host, headers, len(body)
+    ).encode() + body
+    try:
+        conn.write(request)
+        response = b""
+        while True:
+            part = conn.read(512)
+            if not part:
+                break
+            response += part
+    finally:
+        conn.close()
     split = response.find(b"\r\n\r\n")
     if split < 0:
-        return None
+        raise OSError("Invalid Worker response")
+    status_line = response[:response.find(b"\r\n")]
+    status = int(status_line.split(b" ")[1])
     header = response[:split].lower()
     content = response[split + 4:]
     if b"transfer-encoding: chunked" in header:
@@ -90,19 +99,73 @@ def https_json(method, path, payload=None):
             decoded += content[:size]
             content = content[size + 2:]
         content = decoded
+    if status < 200 or status >= 300:
+        raise OSError("Worker HTTP {}".format(status))
     return ujson.loads(content)
 
 
-def render(epd, title, lines=()):
-    black = epd.imageblack
-    red = epd.imagered
+def load_device_token():
+    try:
+        with open(DEVICE_TOKEN_FILE, "r") as token_file:
+            return token_file.read().strip()
+    except OSError:
+        return ""
+
+
+def save_device_token(token):
+    with open(DEVICE_TOKEN_FILE, "w") as token_file:
+        token_file.write(token)
+
+
+def remove_device_token():
+    try:
+        import os
+        os.remove(DEVICE_TOKEN_FILE)
+    except OSError:
+        pass
+
+
+def landscape_buffer():
+    buffer = bytearray(LANDSCAPE_WIDTH * LANDSCAPE_HEIGHT // 8)
+    return buffer, framebuf.FrameBuffer(buffer, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT, framebuf.MONO_HLSB)
+
+
+def render(epd, title, lines=(), qr_payload=None):
+    black_buffer, black = landscape_buffer()
+    red_buffer, red = landscape_buffer()
     black.fill(0xff)
     red.fill(0xff)
-    black.text("Pico 2 W / ePaper", 4, 8, 0x00)
-    black.hline(4, 27, 144, 0x00)
-    red.text(str(title)[:18], 4, 38, 0x00)
-    for index, line in enumerate(lines[:6]):
-        black.text(str(line)[:18], 4, 66 + index * 22, 0x00)
+
+    if qr_payload:
+        red.text(str(title)[:16], 6, 10, 0x00)
+        black.hline(6, 28, 128, 0x00)
+        for index, line in enumerate(lines[:5]):
+            black.text(str(line)[:16], 6, 42 + index * 18, 0x00)
+        qr = QRCode(error_correction=ERROR_CORRECT_M, border=4)
+        qr.add_data(qr_payload)
+        matrix = qr.get_matrix()
+        scale = max(1, min(3, 144 // len(matrix)))
+        qr_size = len(matrix) * scale
+        qr_x = LANDSCAPE_WIDTH - qr_size - 4
+        qr_y = (LANDSCAPE_HEIGHT - qr_size) // 2
+        for y, row in enumerate(matrix):
+            for x, dark in enumerate(row):
+                if dark:
+                    black.fill_rect(qr_x + x * scale, qr_y + y * scale, scale, scale, 0x00)
+    else:
+        red.text(str(title)[:35], 6, 10, 0x00)
+        black.hline(6, 29, LANDSCAPE_WIDTH - 12, 0x00)
+        for index, line in enumerate(lines[:6]):
+            black.text(str(line)[:35], 6, 42 + index * 18, 0x00)
+
+    # The panel controller stores pixels in portrait orientation. Rotate the
+    # landscape framebuffer so the physical panel reads left-to-right when held wide.
+    for y in range(LANDSCAPE_HEIGHT):
+        target_x = LANDSCAPE_HEIGHT - 1 - y
+        for x in range(LANDSCAPE_WIDTH):
+            target_y = x
+            epd.imageblack.pixel(target_x, target_y, black.pixel(x, y))
+            epd.imagered.pixel(target_x, target_y, red.pixel(x, y))
     epd.display()
 
 
@@ -117,44 +180,112 @@ def button_pressed():
     return None
 
 
+def device_id():
+    return ubinascii.hexlify(machine.unique_id()).decode()
+
+
+def request_pairing():
+    pairing = https_json("POST", "/api/device/pair/start", {"device_id": device_id()})
+    save_device_token(pairing["device_token"])
+    return pairing["device_token"], pairing["claim_url"]
+
+
+def refresh_pairing(token):
+    pairing = https_json("POST", "/api/device/pair/refresh", token=token)
+    return pairing["claim_url"]
+
+
+def draw_pairing(epd, claim_url, status="スマホでQRを読取"):
+    render(epd, "PAIR DEVICE", [status, "One-time code: 10 min", "CENTER: refresh code"], claim_url)
+
+
 def main():
-    print("Booting Pico 2 W e-Paper demo")
+    print("Starting Pico e-Paper Cloud")
     epd = EPD_2in66_B()
-    render(epd, "Display test OK", ["Buttons: GP14-18", "Connecting Wi-Fi..."])
+    render(epd, "Pico e-Paper", ["Landscape mode", "Connecting Wi-Fi..."])
     wifi_ok = connect_wifi()
     print("Wi-Fi connected:", wifi_ok)
-    if wifi_ok and config.WORKER_URL and config.DEVICE_TOKEN:
+    if not wifi_ok:
+        render(epd, "Wi-Fi setup", ["Set SSID/PASS in pico/.env", "Then run copy_to_pico.py"])
+    else:
         try:
             ntptime.settime()
-            print("Clock synchronized for HTTPS certificate checks")
+            token = load_device_token()
+            if token:
+                state = https_json("GET", "/api/device/pair/status", token=token)
+                claim_url = ""
+                paired = state.get("paired", False)
+                if not paired:
+                    claim_url = refresh_pairing(token)
+            else:
+                token, claim_url = request_pairing()
+                paired = False
+            if paired:
+                render(epd, "DEVICE CONNECTED", ["Open pbl.s-t.work", "CENTER: get message", "UP/DOWN/LEFT/RIGHT ready"])
+            else:
+                draw_pairing(epd, claim_url)
         except Exception as exc:
-            print("Clock sync failed:", exc)
-    render(epd, "Ready", ["Wi-Fi: " + ("OK" if wifi_ok else "offline"), "Press any direction", "CENTER = refresh"])
+            print("Worker setup failed:", exc)
+            token = load_device_token()
+            render(epd, "Worker unavailable", [str(exc)[:34], "Check Wi-Fi / ca.pem"])
+
     last_send = time.ticks_ms()
+    last_pair_check = time.ticks_ms()
+    last_pair_refresh = time.ticks_ms()
+    claim_url = locals().get("claim_url", "")
+    token = locals().get("token", "")
+    paired = locals().get("paired", False)
     while True:
         key = button_pressed()
         if key:
             led.toggle()
-            print("BUTTON", key)
-            render(epd, "Button: " + key, ["Wi-Fi: " + ("OK" if network.WLAN(network.STA_IF).isconnected() else "offline"), "CENTER checks Worker"])
-            if key == "CENTER" and wifi_ok and config.WORKER_URL and config.DEVICE_TOKEN:
+            if key == "CENTER" and wifi_ok and token:
                 try:
-                    result = https_json("GET", "/api/device/message")
-                    text = result.get("message", "(empty)") if result else "No response"
-                    render(epd, "Worker message", [text])
+                    if not paired:
+                        claim_url = refresh_pairing(token)
+                        last_pair_refresh = time.ticks_ms()
+                        draw_pairing(epd, claim_url)
+                    else:
+                        message = https_json("GET", "/api/device/message", token=token)
+                        text = message.get("message", "(empty)") or "(empty)"
+                        render(epd, "Worker message", [str(text)[:35], "CENTER: refresh display"])
                 except Exception as exc:
                     print("Worker request failed:", exc)
-                    render(epd, "Worker error", [str(exc)[:35]])
-        if wifi_ok and config.WORKER_URL and config.DEVICE_TOKEN and time.ticks_diff(time.ticks_ms(), last_send) > 60000:
+                    render(epd, "Worker error", [str(exc)[:34]])
+
+        now = time.ticks_ms()
+        if wifi_ok and token and time.ticks_diff(now, last_pair_check) > 10000:
+            last_pair_check = now
+            try:
+                state = https_json("GET", "/api/device/pair/status", token=token)
+                if state.get("paired") and not paired:
+                    paired = True
+                    render(epd, "DEVICE CONNECTED", ["Phone paired", "CENTER: get message", "Open pbl.s-t.work"])
+                elif not state.get("paired") and not paired and time.ticks_diff(now, last_pair_refresh) > 540000:
+                    claim_url = refresh_pairing(token)
+                    last_pair_refresh = now
+                    draw_pairing(epd, claim_url, "QR renewed - scan again")
+            except Exception as exc:
+                if "401" in str(exc):
+                    remove_device_token()
+                    try:
+                        token, claim_url = request_pairing()
+                        paired = False
+                        last_pair_refresh = now
+                        draw_pairing(epd, claim_url, "New pairing QR")
+                    except Exception as retry_exc:
+                        print("Re-pair failed:", retry_exc)
+
+        if wifi_ok and token and time.ticks_diff(now, last_send) > 60000:
             try:
                 https_json("POST", "/api/device/telemetry", {
                     "uptime_s": time.ticks_ms() // 1000,
                     "buttons": {name: pin.value() for name, pin in buttons.items()},
                     "rssi": network.WLAN(network.STA_IF).status("rssi"),
-                })
+                }, token=token)
             except Exception as exc:
                 print("Telemetry failed:", exc)
-            last_send = time.ticks_ms()
+            last_send = now
         time.sleep_ms(20)
 
 
