@@ -30,6 +30,8 @@ BUTTON_PINS = {
 LANDSCAPE_WIDTH = 296
 LANDSCAPE_HEIGHT = 152
 DEVICE_TOKEN_FILE = "device_token.txt"
+# Short interval for bench testing; raise this after the experiment.
+TELEMETRY_INTERVAL_MS = 10000
 buttons = {name: machine.Pin(pin, machine.Pin.IN, machine.Pin.PULL_UP) for name, pin in BUTTON_PINS.items()}
 led = machine.Pin("LED", machine.Pin.OUT)
 
@@ -281,7 +283,7 @@ def main():
                     except Exception as retry_exc:
                         print("Re-pair failed:", retry_exc)
 
-        if wifi_ok and token and time.ticks_diff(now, last_send) > 60000:
+        if wifi_ok and token and time.ticks_diff(now, last_send) > TELEMETRY_INTERVAL_MS:
             try:
                 https_json("POST", "/api/device/telemetry", {
                     "uptime_s": time.ticks_ms() // 1000,
