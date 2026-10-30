@@ -229,6 +229,9 @@ def main():
     render(epd, "Pico e-Paper", ["Landscape mode", "Connecting Wi-Fi..."])
     wifi_ok = connect_wifi()
     print("Wi-Fi connected:", wifi_ok)
+    token = ""
+    claim_url = ""
+    paired = False
     if not wifi_ok:
         render(epd, "Wi-Fi setup", ["Set SSID/PASS in pico/.env", "Then run copy_to_pico.py"])
     else:
@@ -261,9 +264,7 @@ def main():
     bootsel_was_pressed = False
     bootsel_enabled = hasattr(rp2, "bootsel_button")
     last_message_updated = ""
-    claim_url = locals().get("claim_url", "")
-    token = locals().get("token", "")
-    paired = locals().get("paired", False)
+    print("Device state: wifi={}, token={}, paired={}".format(wifi_ok, bool(token), paired))
     while True:
         now = time.ticks_ms()
         bootsel_event = False
@@ -319,12 +320,14 @@ def main():
         if wifi_ok and token and paired and time.ticks_diff(now, last_message_poll) > MESSAGE_POLL_INTERVAL_MS:
             last_message_poll = now
             try:
+                print("Message poll started")
                 last_message_updated = poll_display_message(epd, token, last_message_updated)
             except Exception as exc:
                 print("Message polling failed:", exc)
 
         if wifi_ok and token and time.ticks_diff(now, last_send) > TELEMETRY_INTERVAL_MS:
             try:
+                print("Telemetry update started")
                 https_json("POST", "/api/device/telemetry", {
                     "uptime_s": time.ticks_ms() // 1000,
                     "buttons": {name: pin.value() for name, pin in buttons.items()},
