@@ -2,6 +2,7 @@ import framebuf
 import machine
 import network
 import ntptime
+import rp2
 import socket
 import ssl
 import time
@@ -32,7 +33,8 @@ LANDSCAPE_HEIGHT = 152
 DEVICE_TOKEN_FILE = "device_token.txt"
 # Short interval for bench testing; raise this after the experiment.
 TELEMETRY_INTERVAL_MS = 10000
-MESSAGE_POLL_INTERVAL_MS = 10000
+MESSAGE_POLL_INTERVAL_MS = 5000
+BOOTSEL_CHECK_INTERVAL_MS = 50
 buttons = {name: machine.Pin(pin, machine.Pin.IN, machine.Pin.PULL_UP) for name, pin in BUTTON_PINS.items()}
 led = machine.Pin("LED", machine.Pin.OUT)
 
@@ -255,15 +257,30 @@ def main():
     last_pair_check = time.ticks_ms()
     last_pair_refresh = time.ticks_ms()
     last_message_poll = time.ticks_ms()
+    last_bootsel_check = time.ticks_ms()
+    bootsel_was_pressed = False
+    bootsel_enabled = hasattr(rp2, "bootsel_button")
     last_message_updated = ""
     claim_url = locals().get("claim_url", "")
     token = locals().get("token", "")
     paired = locals().get("paired", False)
     while True:
+        now = time.ticks_ms()
+        bootsel_event = False
+        if bootsel_enabled and time.ticks_diff(now, last_bootsel_check) >= BOOTSEL_CHECK_INTERVAL_MS:
+            last_bootsel_check = now
+            try:
+                bootsel_is_pressed = bool(rp2.bootsel_button())
+                bootsel_event = bootsel_is_pressed and not bootsel_was_pressed
+                bootsel_was_pressed = bootsel_is_pressed
+            except Exception as exc:
+                print("BOOTSEL read failed:", exc)
+                bootsel_enabled = False
+
         key = button_pressed()
-        if key:
+        if key or bootsel_event:
             led.toggle()
-            if key == "CENTER" and wifi_ok and token:
+            if (key == "CENTER" or bootsel_event) and wifi_ok and token:
                 try:
                     if not paired:
                         claim_url = refresh_pairing(token)
@@ -271,6 +288,7 @@ def main():
                         draw_pairing(epd, claim_url)
                     else:
                         last_message_updated = poll_display_message(epd, token, last_message_updated)
+                        last_message_poll = time.ticks_ms()
                 except Exception as exc:
                     print("Worker request failed:", exc)
                     render(epd, "Worker error", [str(exc)[:34]])
