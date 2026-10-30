@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "pico-epaper-cloud",
+  "main": "src/index.ts",
+  "account_id": "9d0ee87b7634a2050153d0d261815ce0",
+  "routes": [{ "pattern": "pbl.s-t.work", "custom_domain": true }],
+  "compatibility_date": "2026-10-30",
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "pico-epaper-db",
+      "database_id": "f010f4a7-3093-480f-b14f-cf52fda7dcf6",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

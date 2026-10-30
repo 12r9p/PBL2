@@ -1,0 +1,15 @@
+.DS_Store
+.env
+.dev.vars
+.wrangler/
+node_modules/
+dist/
+*.uf2
+__pycache__/
+*.py[cod]
+pico/config.py
+pico/ca.pem
+.venv/
+
+
+.venv/

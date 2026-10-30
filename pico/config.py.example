@@ -1,0 +1,8 @@
+# Copy to config.py. Keep credentials out of Git.
+WIFI_SSID = ""
+WIFI_PASSWORD = ""
+
+# Set these after deploying the Worker. Leave blank for local hardware-only use.
+WORKER_URL = "https://pbl.s-t.work"
+DEVICE_TOKEN = ""
+TLS_CA_FILE = "ca.pem"  # PEM trust root for HTTPS verification; blank disables cloud calls.
