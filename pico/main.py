@@ -32,6 +32,7 @@ LANDSCAPE_HEIGHT = 152
 DEVICE_TOKEN_FILE = "device_token.txt"
 # Short interval for bench testing; raise this after the experiment.
 TELEMETRY_INTERVAL_MS = 10000
+MESSAGE_POLL_INTERVAL_MS = 10000
 buttons = {name: machine.Pin(pin, machine.Pin.IN, machine.Pin.PULL_UP) for name, pin in BUTTON_PINS.items()}
 led = machine.Pin("LED", machine.Pin.OUT)
 
@@ -206,6 +207,20 @@ def draw_pairing(epd, claim_url, status="スマホでQRを読取"):
     render(epd, "PAIR DEVICE", [status, "One-time code: 10 min", "CENTER: refresh code"], claim_url)
 
 
+def poll_display_message(epd, token, last_updated_at):
+    message = https_json("GET", "/api/device/message", token=token)
+    updated_at = message.get("updated_at")
+    if not updated_at or updated_at == last_updated_at:
+        return last_updated_at
+    text = message.get("message", "") or ""
+    render(epd, "Worker message", [str(text)[:35], "Message received"])
+    try:
+        https_json("POST", "/api/device/message/ack", {"updated_at": updated_at}, token=token)
+    except Exception as exc:
+        print("Message display acknowledgement failed:", exc)
+    return updated_at
+
+
 def main():
     print("Starting Pico e-Paper Cloud")
     epd = EPD_2in66_B()
@@ -239,6 +254,8 @@ def main():
     last_send = time.ticks_ms()
     last_pair_check = time.ticks_ms()
     last_pair_refresh = time.ticks_ms()
+    last_message_poll = time.ticks_ms()
+    last_message_updated = ""
     claim_url = locals().get("claim_url", "")
     token = locals().get("token", "")
     paired = locals().get("paired", False)
@@ -253,15 +270,13 @@ def main():
                         last_pair_refresh = time.ticks_ms()
                         draw_pairing(epd, claim_url)
                     else:
-                        message = https_json("GET", "/api/device/message", token=token)
-                        text = message.get("message", "(empty)") or "(empty)"
-                        render(epd, "Worker message", [str(text)[:35], "CENTER: refresh display"])
+                        last_message_updated = poll_display_message(epd, token, last_message_updated)
                 except Exception as exc:
                     print("Worker request failed:", exc)
                     render(epd, "Worker error", [str(exc)[:34]])
 
         now = time.ticks_ms()
-        if wifi_ok and token and time.ticks_diff(now, last_pair_check) > 10000:
+        if wifi_ok and token and not paired and time.ticks_diff(now, last_pair_check) > 10000:
             last_pair_check = now
             try:
                 state = https_json("GET", "/api/device/pair/status", token=token)
@@ -282,6 +297,13 @@ def main():
                         draw_pairing(epd, claim_url, "New pairing QR")
                     except Exception as retry_exc:
                         print("Re-pair failed:", retry_exc)
+
+        if wifi_ok and token and paired and time.ticks_diff(now, last_message_poll) > MESSAGE_POLL_INTERVAL_MS:
+            last_message_poll = now
+            try:
+                last_message_updated = poll_display_message(epd, token, last_message_updated)
+            except Exception as exc:
+                print("Message polling failed:", exc)
 
         if wifi_ok and token and time.ticks_diff(now, last_send) > TELEMETRY_INTERVAL_MS:
             try:
