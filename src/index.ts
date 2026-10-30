@@ -4,31 +4,54 @@ interface Env {
 
 const html = `<!doctype html>
 <html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#f4f2eb"><title>Pico e-Paper</title>
+<meta name="theme-color" content="#f2f0e9"><title>教員メッセージボード</title>
 <style>
-:root{font:16px/1.5 system-ui,-apple-system,sans-serif;color:#17231e;background:#f4f2eb}*{box-sizing:border-box}body{margin:0;padding:24px;min-height:100vh;display:grid;place-items:center}main{width:min(100%,720px);background:#fff;border:1px solid #dce3dc;border-radius:18px;padding:24px;box-shadow:0 12px 40px #183a2514}h1{font-size:1.5rem;margin:0}.sub{color:#58675e;margin:4px 0 20px}.status,.device-status,.message-status{border-radius:10px;background:#edf5ee;padding:12px;margin:12px 0}input,button,select{font:inherit;border-radius:9px;padding:10px 12px}input,select{border:1px solid #bac8bc;min-width:0}input{flex:1}button{border:0;background:#1a4937;color:#fff;cursor:pointer}button.secondary{background:#e8eee8;color:#1a4937}form{display:flex;gap:8px;margin:16px 0}label{display:block;font-weight:600;margin:14px 0 6px}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f6f8f5;padding:12px;border-radius:10px;max-height:260px;overflow:auto}.hidden{display:none}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #d18d31;outline-offset:2px}@media(max-width:520px){body{padding:12px}main{padding:18px}form{flex-direction:column}button{min-height:44px}}
+:root{font:16px/1.55 -apple-system,BlinkMacSystemFont,"Hiragino Sans","Yu Gothic",Meiryo,sans-serif;color:#1d2924;background:#f2f0e9;font-synthesis:none}*{box-sizing:border-box}body{margin:0;padding:28px 18px 48px}.app{width:min(100%,1040px);margin:0 auto}.topbar{display:flex;align-items:flex-start;justify-content:space-between;gap:20px;margin-bottom:22px}.eyebrow{margin:0 0 3px;color:#9b3027;font-size:.78rem;font-weight:800;letter-spacing:.12em}h1{font-size:clamp(1.45rem,3vw,2rem);line-height:1.25;margin:0;letter-spacing:.02em}.intro{color:#59665f;margin:7px 0 0}.status{flex:none;border:1px solid #d4ddd4;border-radius:999px;background:#fff;padding:8px 13px;font-size:.88rem}.status:before{content:"";display:inline-block;width:8px;height:8px;margin-right:8px;border-radius:50%;background:#c37a2a}.status.online:before{background:#2f7653}.status.offline:before{background:#a33a31}.workspace{display:grid;grid-template-columns:minmax(290px,.82fr) minmax(360px,1.18fr);gap:18px;align-items:start}.panel{background:#fff;border:1px solid #dcded6;border-radius:16px;padding:22px;box-shadow:0 8px 26px #263b2e0c}.panel h2{font-size:1.05rem;margin:0 0 4px}.panel-intro{font-size:.88rem;color:#66736b;margin:0 0 18px}.device-row{display:grid;grid-template-columns:1fr auto;gap:10px;align-items:center}.device-row label{font-size:.85rem;font-weight:700}.device-row select{width:100%;margin-top:5px}.device-status{font-size:.84rem;color:#43584a;background:#f2f6f1;border-radius:9px;padding:10px 12px;margin:14px 0 20px}.field{margin:15px 0}.field label{display:block;font-weight:700;font-size:.92rem;margin-bottom:6px}.field small{display:block;color:#737d76;font-size:.78rem;margin-top:5px}input,textarea,button,select{font:inherit;border-radius:9px}input,textarea,select{width:100%;border:1px solid #c8cec6;background:#fff;color:#1d2924;padding:11px 12px;min-width:0}textarea{resize:vertical;min-height:88px}input:focus-visible,textarea:focus-visible,select:focus-visible,button:focus-visible{outline:3px solid #dfaa58;outline-offset:2px}.counter{text-align:right;color:#747e77;font-size:.75rem;margin-top:3px}.send-row{display:flex;align-items:center;gap:12px;margin-top:17px}.primary{border:0;background:#1e4a37;color:#fff;padding:12px 20px;font-weight:750;cursor:pointer;min-height:46px}.primary:hover{background:#173a2c}.primary:disabled{opacity:.55;cursor:wait}.secondary{border:1px solid #d5dbd4;background:#f5f7f3;color:#294433;padding:9px 13px;cursor:pointer}.send-help{font-size:.78rem;color:#747e77}.message-status{min-height:46px;margin:16px 0 0;padding:11px 13px;border-radius:9px;background:#f6f4ed;color:#4b554d;font-size:.86rem}.preview-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:14px}.preview-head p{margin:0;color:#6e7971;font-size:.8rem}.screen-frame{border-radius:12px;padding:14px;background:#29332e;box-shadow:inset 0 0 0 1px #18211d}.screen{display:block;width:100%;height:auto;aspect-ratio:296/152;background:#fff;image-rendering:pixelated;border-radius:2px}.screen-meta{display:flex;justify-content:space-between;gap:12px;margin-top:11px;color:#68736c;font-size:.78rem}.preview-caption{border-top:1px solid #e7e8e2;margin-top:16px;padding-top:13px;color:#69746d;font-size:.83rem}.details{margin-top:18px}.details summary{cursor:pointer;font-size:.83rem;color:#58655d}.details pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f5f7f3;padding:12px;border-radius:9px;max-height:220px;overflow:auto;font-size:.74rem}.hidden{display:none}button{transition:background-color .15s ease,transform .15s ease}button:active{transform:translateY(1px)}@media(max-width:760px){body{padding:20px 12px 36px}.topbar{display:block}.status{display:inline-block;margin-top:14px}.workspace{grid-template-columns:1fr}.panel{padding:18px}.preview-panel{grid-row:1}.screen-frame{padding:9px}.device-row{grid-template-columns:1fr}.send-row{align-items:flex-start;flex-direction:column}.primary{width:100%}}@media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
 </style>
-<main><h1>Pico e-Paper Cloud</h1><p class="sub">スマホで画面のQRを読み取ると端末を登録します。</p>
-<p id="status" class="status" role="status" aria-live="polite">Workerに接続しています…</p>
-<section id="controls" class="hidden"><label for="device-select">操作する端末</label><select id="device-select"></select>
-<p id="device-status" class="device-status">Picoからの最終通信を確認しています…</p>
-<label for="message">この端末の電子ペーパーに表示するメッセージ</label><form id="form"><input id="message" maxlength="80" required placeholder="メッセージ（80文字まで）"><button>送信</button></form>
-<p id="message-status" class="message-status" aria-live="polite">メッセージの状態を確認しています…</p>
-<button id="refresh" class="secondary" type="button">今すぐ更新</button><pre id="result" aria-live="polite"></pre></section></main>
+<main class="app">
+  <header class="topbar"><div><p class="eyebrow">TEACHER LOCATION / MESSAGE</p><h1>教員メッセージボード</h1><p class="intro">現在地とメッセージを登録すると、電子ペーパーへ表示します。</p></div><p id="status" class="status" role="status" aria-live="polite">Workerに接続しています…</p></header>
+  <section id="controls" class="workspace hidden" aria-label="教員メッセージの登録">
+    <div class="panel editor-panel"><h2>表示内容を登録</h2><p class="panel-intro">入力内容は画面プレビューと同じレイアウトでPicoに届きます。</p>
+      <div class="device-row"><div><label for="device-select">操作する端末</label><select id="device-select"></select></div><button id="refresh" class="secondary" type="button">状態を更新</button></div>
+      <p id="device-status" class="device-status">Picoからの最終通信を確認しています…</p>
+      <form id="form">
+        <div class="field"><label for="location">現在いる場所</label><input id="location" maxlength="20" required autocomplete="off" placeholder="例：体育館前、2階職員室"><small>場所は画面左側に大きく表示します。</small></div>
+        <div class="field"><label for="teacher-message">教員からのメッセージ</label><textarea id="teacher-message" maxlength="72" required placeholder="例：授業中です。15時ごろ職員室へ戻ります。"></textarea><div id="counter" class="counter">0 / 72</div></div>
+        <div class="send-row"><button id="send" class="primary" type="submit">電子ペーパーに登録</button><span class="send-help">更新後、通常5秒以内に端末へ反映します。</span></div>
+      </form>
+      <p id="message-status" class="message-status" aria-live="polite">入力した内容のプレビューを確認して登録してください。</p>
+    </div>
+    <div class="panel preview-panel"><div class="preview-head"><div><h2>電子ペーパーのプレビュー</h2><p>入力に合わせてリアルタイム更新</p></div><p>296 × 152 px</p></div>
+      <div class="screen-frame"><canvas id="screen" class="screen" width="296" height="152" role="img" aria-label="電子ペーパー表示のプレビュー"></canvas></div>
+      <div class="screen-meta"><span>赤・黒の2色表示</span><span>横向き / Pico e-Paper 2.66</span></div><p class="preview-caption">Pico本体に日本語フォントを保存せず、ブラウザで描画した日本語の画素データを送るため、日本語も表示できます。</p>
+    </div>
+  </section>
+  <details class="details"><summary>端末の通信記録</summary><pre id="result" aria-live="polite"></pre></details>
+</main>
 <script>
-const statusEl=document.querySelector('#status'),controls=document.querySelector('#controls'),result=document.querySelector('#result'),deviceStatus=document.querySelector('#device-status'),messageStatus=document.querySelector('#message-status'),deviceSelect=document.querySelector('#device-select');
+const statusEl=document.querySelector('#status'),controls=document.querySelector('#controls'),result=document.querySelector('#result'),deviceStatus=document.querySelector('#device-status'),messageStatus=document.querySelector('#message-status'),deviceSelect=document.querySelector('#device-select'),locationInput=document.querySelector('#location'),messageInput=document.querySelector('#teacher-message'),counter=document.querySelector('#counter'),canvas=document.querySelector('#screen'),ctx=canvas.getContext('2d',{willReadFrequently:true}),sendButton=document.querySelector('#send');
+const W=296,H=152,PLANE_BYTES=W*H/8,JP='"Hiragino Sans","Noto Sans JP","Yu Gothic",Meiryo,sans-serif';
 let tokens={};try{tokens=JSON.parse(localStorage.getItem('picoControlTokens')||'{}')||{}}catch{}if(!Object.keys(tokens).length&&localStorage.getItem('picoControlToken'))tokens.legacy=localStorage.getItem('picoControlToken');
-let selectedDevice=localStorage.getItem('picoSelectedDevice')||Object.keys(tokens)[0]||'',refreshing=false;
+let selectedDevice=localStorage.getItem('picoSelectedDevice')||Object.keys(tokens)[0]||'',refreshing=false,editorDirty=false;
 function tokenForSelected(){return tokens[selectedDevice]||''}function persistTokens(){localStorage.setItem('picoControlTokens',JSON.stringify(tokens));localStorage.setItem('picoSelectedDevice',selectedDevice)}
 function deviceLabel(id){return id==='legacy'?'登録済み端末':'Pico ••••'+id.slice(-6)}
 function renderDevices(){deviceSelect.replaceChildren();for(const id of Object.keys(tokens)){const option=document.createElement('option');option.value=id;option.textContent=deviceLabel(id);deviceSelect.append(option)}deviceSelect.value=selectedDevice;controls.classList.toggle('hidden',!tokenForSelected())}
 function ago(unix){if(!unix)return'まだ通信なし';const seconds=Math.max(0,Math.floor(Date.now()/1000-unix));if(seconds<60)return seconds+'秒前';if(seconds<3600)return Math.floor(seconds/60)+'分前';return Math.floor(seconds/3600)+'時間前'}
 async function api(path,options={},authToken=tokenForSelected()){const headers={...(options.headers||{})};if(authToken)headers.authorization='Bearer '+authToken;const response=await fetch(path,{...options,headers});const body=await response.json().catch(()=>({error:'応答を読み取れません'}));if(!response.ok)throw new Error(body.error||('HTTP '+response.status));return body}
-async function refreshTelemetry(){if(refreshing||!tokenForSelected())return;refreshing=true;try{const data=await api('/api/control/telemetry');if(selectedDevice==='legacy'&&data.device?.device_id){tokens[data.device.device_id]=tokens.legacy;delete tokens.legacy;selectedDevice=data.device.device_id;persistTokens();renderDevices()}const device=data.device||{};deviceStatus.textContent='Pico最終ポーリング: '+ago(device.last_seen_at)+(device.last_seen_at?'（'+new Date(device.last_seen_at*1000).toLocaleTimeString()+'）':'');const message=data.message;messageStatus.textContent=message?('Web送信:「'+message.message+'」 / 画面反映: '+(message.delivered_at?ago(Math.floor(Date.parse(message.delivered_at)/1000)):'Pico取得待ち')):'まだメッセージは送信されていません。';result.textContent=JSON.stringify(data.telemetry||[],null,2);statusEl.textContent=device.last_seen_at&&Date.now()/1000-device.last_seen_at<45?'Picoはオンラインです':'Picoからの通信待ちです'}catch(error){result.textContent=error.message;deviceStatus.textContent='Pico最終ポーリングを取得できません';statusEl.textContent='端末状態の取得に失敗しました'}finally{refreshing=false}}
+function drawWrapped(text,x,y,width,lineHeight,maxLines,font,color){ctx.font=font;ctx.fillStyle=color;const lines=[];let line='';for(const char of Array.from(text||'')){if(char==='\\n'){lines.push(line);line='';continue}if(line&&ctx.measureText(line+char).width>width){lines.push(line);line=char}else line+=char}if(line||!lines.length)lines.push(line);if(lines.length>maxLines){lines.length=maxLines;let last=Array.from(lines[maxLines-1]||'');while(last.length&&ctx.measureText(last.join('')+'…').width>width)last.pop();lines[maxLines-1]=last.join('')+'…'}for(let i=0;i<lines.length;i++)ctx.fillText(lines[i],x,y+i*lineHeight)}
+function binaryData(){const image=ctx.getImageData(0,0,W,H),data=image.data,black=new Uint8Array(PLANE_BYTES),red=new Uint8Array(PLANE_BYTES);black.fill(255);red.fill(255);for(let y=0;y<H;y++)for(let x=0;x<W;x++){const p=(y*W+x)*4,index=(y*W+x)>>3,mask=~(1<<(x&7)),r=data[p],g=data[p+1],b=data[p+2],isRed=r>125&&r>g*1.24&&r>b*1.16,isBlack=!isRed&&(r+g+b)/3<190;if(isRed){red[index]&=mask;data[p]=214;data[p+1]=49;data[p+2]=41}else if(isBlack){black[index]&=mask;data[p]=24;data[p+1]=31;data[p+2]=27}else{data[p]=255;data[p+1]=255;data[p+2]=255}data[p+3]=255}ctx.putImageData(image,0,0);return{black:black,red:red}}
+function base64(bytes){let binary='';for(let i=0;i<bytes.length;i++)binary+=String.fromCharCode(bytes[i]);return btoa(binary)}
+function drawPreview(){ctx.fillStyle='#fff';ctx.fillRect(0,0,W,H);ctx.fillStyle='#d63129';ctx.fillRect(0,0,W,25);ctx.font='bold 13px '+JP;ctx.fillStyle='#fff';ctx.fillText('教員案内',9,17);ctx.font='bold 8px system-ui,sans-serif';ctx.fillText('STAFF LOCATION',209,16);ctx.fillStyle='#181f1b';ctx.fillRect(0,25,W,1);
+  ctx.font='bold 9px '+JP;ctx.fillStyle='#242b27';ctx.fillText('現在地',9,39);ctx.fillText('メッセージ',119,39);ctx.strokeStyle='#202923';ctx.lineWidth=1;ctx.strokeRect(8,45,99,72);ctx.fillStyle='#d63129';ctx.fillRect(8,45,4,72);
+  const place=locationInput.value.trim()||'場所を入力';drawWrapped(place,17,69,82,22,2,'bold 17px '+JP,'#161c19');
+  ctx.fillStyle='#9c342b';ctx.fillRect(118,45,2,72);const message=messageInput.value.trim()||'メッセージを入力';drawWrapped(message,127,57,158,17,4,'bold 12px '+JP,'#151b18');
+  ctx.fillStyle='#171e19';ctx.fillRect(8,128,280,1);ctx.font='9px '+JP;ctx.fillText('最新の登録内容を表示しています',9,143);canvas.setAttribute('aria-label','電子ペーパーのプレビュー。現在地 '+place+'。メッセージ '+message);return binaryData()}
+function syncEditor(message){locationInput.value=message?.location||'';messageInput.value=message?.message||'';counter.textContent=Array.from(messageInput.value).length+' / 72';editorDirty=false;drawPreview()}
+async function refreshTelemetry(){if(refreshing||!tokenForSelected())return;refreshing=true;try{const data=await api('/api/control/telemetry');if(selectedDevice==='legacy'&&data.device?.device_id){tokens[data.device.device_id]=tokens.legacy;delete tokens.legacy;selectedDevice=data.device.device_id;persistTokens();renderDevices()}const device=data.device||{};deviceStatus.textContent='Pico最終ポーリング: '+ago(device.last_seen_at)+(device.last_seen_at?'（'+new Date(device.last_seen_at*1000).toLocaleTimeString()+'）':'');const message=data.message;messageStatus.textContent=message?('送信内容: '+(message.location||'場所未設定')+' / '+(message.message||'')+'　・画面反映: '+(message.delivered_at?ago(Math.floor(Date.parse(message.delivered_at)/1000)):'Pico取得待ち')):'まだ表示内容は登録されていません。';if(!editorDirty)syncEditor(message);result.textContent=JSON.stringify(data.telemetry||[],null,2);statusEl.textContent=device.last_seen_at&&Date.now()/1000-device.last_seen_at<45?'Picoはオンラインです':'Picoからの通信待ちです';statusEl.classList.toggle('online',statusEl.textContent==='Picoはオンラインです');statusEl.classList.toggle('offline',statusEl.textContent!=='Picoはオンラインです')}catch(error){result.textContent=error.message;deviceStatus.textContent='Pico最終ポーリングを取得できません';statusEl.textContent='端末状態の取得に失敗しました';statusEl.classList.add('offline')}finally{refreshing=false}}
 async function claimFromQr(){const code=new URLSearchParams(location.hash.slice(1)).get('pair');if(!code)return false;statusEl.textContent='端末を登録しています…';try{const data=await api('/api/pair/claim',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({code})},'');tokens[data.device_id]=data.control_token;selectedDevice=data.device_id;persistTokens();history.replaceState(null,'',location.pathname+location.search);renderDevices();statusEl.textContent='登録しました。端末一覧から操作するPicoを選べます。';await refreshTelemetry()}catch(error){statusEl.textContent='登録できませんでした: '+error.message}return true}
-deviceSelect.onchange=()=>{selectedDevice=deviceSelect.value;persistTokens();refreshTelemetry()};document.querySelector('#refresh').onclick=refreshTelemetry;
-document.querySelector('#form').onsubmit=async event=>{event.preventDefault();try{await api('/api/control/message',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({message:document.querySelector('#message').value})});messageStatus.textContent='送信しました。Picoの次回ポーリング後に画面反映を確認します。';await refreshTelemetry()}catch(error){messageStatus.textContent='送信に失敗しました: '+error.message}};
-(async()=>{renderDevices();const paired=await claimFromQr();if(!paired&&tokenForSelected())await refreshTelemetry();else if(!paired){try{await api('/api/health',{},'');statusEl.textContent='端末のQRをスマホで読み取ってください。'}catch(error){statusEl.textContent=error.message}}setInterval(refreshTelemetry,5000)})();
+locationInput.addEventListener('input',()=>{editorDirty=true;drawPreview()});messageInput.addEventListener('input',()=>{editorDirty=true;counter.textContent=Array.from(messageInput.value).length+' / 72';drawPreview()});deviceSelect.onchange=()=>{selectedDevice=deviceSelect.value;persistTokens();editorDirty=false;refreshTelemetry()};document.querySelector('#refresh').onclick=refreshTelemetry;
+document.querySelector('#form').onsubmit=async event=>{event.preventDefault();if(!event.currentTarget.reportValidity())return;sendButton.disabled=true;messageStatus.textContent='表示データを作成して登録しています…';try{const planes=drawPreview();await api('/api/control/message',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({message:messageInput.value,location:locationInput.value,bitmap_black:base64(planes.black),bitmap_red:base64(planes.red)})});editorDirty=false;messageStatus.textContent='登録しました。Picoの次回ポーリング後に画面反映を確認します。';await refreshTelemetry()}catch(error){messageStatus.textContent='登録に失敗しました: '+error.message}finally{sendButton.disabled=false}};
+drawPreview();(async()=>{renderDevices();const paired=await claimFromQr();if(!paired&&tokenForSelected())await refreshTelemetry();else if(!paired){try{await api('/api/health',{},'');statusEl.textContent='端末のQRをスマホで読み取ってください。'}catch(error){statusEl.textContent=error.message}}setInterval(refreshTelemetry,5000)})();
 </script></html>`;
 
 function json(data: unknown, status = 200) {
@@ -141,8 +164,9 @@ export default {
         return json({ ok: true });
       }
       if (url.pathname === "/api/device/message" && request.method === "GET") {
-        const row = await env.DB.prepare("SELECT message, updated_at FROM device_messages WHERE device_id = ?")
-          .bind(device.device_id).first<{ message: string; updated_at: string }>();
+        const row = await env.DB.prepare("SELECT message, location, bitmap_black, bitmap_red, updated_at FROM device_messages WHERE device_id = ?")
+          .bind(device.device_id).first<{ message: string; location: string; bitmap_black: string | null; bitmap_red: string | null; updated_at: string }>();
+        if (row && url.searchParams.get("since") === row.updated_at) return json({ unchanged: true, updated_at: row.updated_at });
         return json(row || { message: "", updated_at: null });
       }
       if (url.pathname === "/api/device/message/ack" && request.method === "POST") {
@@ -160,10 +184,20 @@ export default {
       if (!control) return json({ error: "unauthorized" }, 401);
       if (url.pathname === "/api/control/message" && request.method === "POST") {
         const body = await bodyJson(request);
-        if (typeof body?.message !== "string" || !body.message.trim() || body.message.length > 80) return json({ error: "message must be 1–80 characters" }, 400);
+        const message = typeof body?.message === "string" ? body.message.trim() : "";
+        const location = typeof body?.location === "string" ? body.location.trim() : "場所未設定";
+        const bitmapBlack = body?.bitmap_black;
+        const bitmapRed = body?.bitmap_red;
+        if (!message || message.length > 72) return json({ error: "teacher message must be 1–72 characters" }, 400);
+        if (!location || location.length > 20) return json({ error: "location must be 1–20 characters" }, 400);
+        const hasBitmap = typeof bitmapBlack === "string" || typeof bitmapRed === "string";
+        if (hasBitmap && (typeof bitmapBlack !== "string" || typeof bitmapRed !== "string" || bitmapBlack.length !== 7500 || bitmapRed.length !== 7500
+          || !/^[A-Za-z0-9+/]+={0,2}$/.test(bitmapBlack) || !/^[A-Za-z0-9+/]+={0,2}$/.test(bitmapRed))) {
+          return json({ error: "invalid 296×152 monochrome image planes" }, 400);
+        }
         const updatedAt = new Date().toISOString();
-        await env.DB.prepare("INSERT INTO device_messages (device_id, message, updated_at, delivered_at) VALUES (?, ?, ?, NULL) ON CONFLICT(device_id) DO UPDATE SET message=excluded.message, updated_at=excluded.updated_at, delivered_at=NULL")
-          .bind(control.device_id, body.message.trim(), updatedAt).run();
+        await env.DB.prepare("INSERT INTO device_messages (device_id, message, location, bitmap_black, bitmap_red, updated_at, delivered_at) VALUES (?, ?, ?, ?, ?, ?, NULL) ON CONFLICT(device_id) DO UPDATE SET message=excluded.message, location=excluded.location, bitmap_black=excluded.bitmap_black, bitmap_red=excluded.bitmap_red, updated_at=excluded.updated_at, delivered_at=NULL")
+          .bind(control.device_id, message, location, bitmapBlack, bitmapRed, updatedAt).run();
         return json({ ok: true, updated_at: updatedAt });
       }
       if (url.pathname === "/api/control/telemetry" && request.method === "GET") {
@@ -172,7 +206,7 @@ export default {
             .bind(control.device_id).first(),
           env.DB.prepare("SELECT id, created_at, payload FROM telemetry WHERE device_id = ? ORDER BY id DESC LIMIT 20")
             .bind(control.device_id).all(),
-          env.DB.prepare("SELECT message, updated_at, delivered_at FROM device_messages WHERE device_id = ?")
+          env.DB.prepare("SELECT message, location, updated_at, delivered_at FROM device_messages WHERE device_id = ?")
             .bind(control.device_id).first(),
         ]);
         return json({ device, telemetry: rows.results, message });

@@ -179,6 +179,23 @@ def render(epd, title, lines=(), qr_payload=None):
     epd.display()
 
 
+def render_message_bitmap(epd, black_encoded, red_encoded):
+    black_buffer = bytearray(ubinascii.a2b_base64(black_encoded))
+    red_buffer = bytearray(ubinascii.a2b_base64(red_encoded))
+    expected_size = LANDSCAPE_WIDTH * LANDSCAPE_HEIGHT // 8
+    if len(black_buffer) != expected_size or len(red_buffer) != expected_size:
+        raise ValueError("Invalid message bitmap size")
+    black = framebuf.FrameBuffer(black_buffer, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT, framebuf.MONO_HLSB)
+    red = framebuf.FrameBuffer(red_buffer, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT, framebuf.MONO_HLSB)
+    for y in range(LANDSCAPE_HEIGHT):
+        target_x = LANDSCAPE_HEIGHT - 1 - y
+        for x in range(LANDSCAPE_WIDTH):
+            target_y = x
+            epd.imageblack.pixel(target_x, target_y, black.pixel(x, y))
+            epd.imagered.pixel(target_x, target_y, red.pixel(x, y))
+    epd.display()
+
+
 def button_pressed():
     for name, pin in buttons.items():
         if pin.value() == 0:
@@ -210,12 +227,22 @@ def draw_pairing(epd, claim_url, status="スマホでQRを読取"):
 
 
 def poll_display_message(epd, token, last_updated_at):
-    message = https_json("GET", "/api/device/message", token=token)
+    path = "/api/device/message"
+    if last_updated_at:
+        path += "?since=" + last_updated_at
+    message = https_json("GET", path, token=token)
+    if message.get("unchanged"):
+        return last_updated_at
     updated_at = message.get("updated_at")
     if not updated_at or updated_at == last_updated_at:
         return last_updated_at
     text = message.get("message", "") or ""
-    render(epd, "Worker message", [str(text)[:35], "Message received"])
+    black_bitmap = message.get("bitmap_black")
+    red_bitmap = message.get("bitmap_red")
+    if black_bitmap and red_bitmap:
+        render_message_bitmap(epd, black_bitmap, red_bitmap)
+    else:
+        render(epd, "Worker message", [str(text)[:35], "Message received"])
     try:
         https_json("POST", "/api/device/message/ack", {"updated_at": updated_at}, token=token)
     except Exception as exc:
