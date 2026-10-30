@@ -99,6 +99,16 @@ def main() -> int:
                 config_path.chmod(0o600)
                 run([str(mpremote), "connect", "auto", "fs", "cp", str(config_path), ":config.py"])
 
+            # A full setup creates a fresh device token and QR pairing. Keep the
+            # token for --code-only updates so they do not require re-pairing.
+            run([
+                str(mpremote),
+                "connect",
+                "auto",
+                "exec",
+                "import os\ntry:\n os.remove('device_token.txt')\nexcept OSError:\n pass",
+            ])
+
         run([str(mpremote), "connect", "auto", "reset"])
     except (OSError, ValueError, RuntimeError, SyntaxError) as error:
         print(str(error), file=sys.stderr)
@@ -107,7 +117,7 @@ def main() -> int:
     if args.code_only:
         print("Pico Python files copied. Add pico/.env and run this script again to configure Wi-Fi.")
     else:
-        print("Pico files and private Wi-Fi config copied. Worker pairing starts after Wi-Fi connects.")
+        print("Pico files and private Wi-Fi config copied. Saved pairing cleared; scan the new QR after Wi-Fi connects.")
     return 0
 
 
