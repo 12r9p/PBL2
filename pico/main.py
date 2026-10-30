@@ -56,10 +56,15 @@ def https_json(method, path, payload=None, token=None):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.verify_mode = ssl.CERT_REQUIRED
     context.load_verify_locations(config.TLS_CA_FILE)
+    address = socket.getaddrinfo(host, 443)[0][-1]
     raw = socket.socket()
     raw.settimeout(12)
-    raw.connect((host, 443))
-    conn = context.wrap_socket(raw, server_hostname=host)
+    try:
+        raw.connect(address)
+        conn = context.wrap_socket(raw, server_hostname=host)
+    except Exception:
+        raw.close()
+        raise
     body = ujson.dumps(payload).encode() if payload is not None else b""
     headers = "User-Agent: Pico-ePaper/1.0\r\n"
     if token:
