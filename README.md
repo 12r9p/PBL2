@@ -50,6 +50,8 @@ GP14〜18はe-Paper配線と重ならない空きGPIOです。スイッチ基板
 5. `.venv/bin/mpremote connect auto fs cp pico/lib/epaper_2in66_b.py :epaper_2in66_b.py` と `.venv/bin/mpremote connect auto fs cp pico/main.py :main.py` を実行します。Wi-Fi設定ファイルを作成した場合は `:config.py`、HTTPS用の信頼CA証明書を `pico/ca.pem` に用意した場合は `:ca.pem` にもコピーします。起動時に自動実行されます。
 6. 初回は画面の白黒チェック、起動表示、ボタン読み取り、Wi-Fi接続状況を表示します。USBシリアルログは `mpremote connect auto` で確認できます。
 
+HTTPS用CA証明書はGoogle Trust Servicesの公式リポジトリにあるGTS Root R4を使います。`curl -A 'OpenAI File Downloader, XaiImageApiFetch/1.0' https://pki.goog/repo/certs/gtsr4.pem -o pico/ca.pem` で取得してください。この公開証明書はGit管理から除外しています。
+
 Worker連携ではWi-Fi SSID/パスワードと `DEVICE_TOKEN` を `pico/config.py` に設定します。SSID/パスワードはこの例では空欄です。
 
 ## Cloudflare Worker
@@ -75,7 +77,7 @@ npm run dev
 2. `WIFI_SSID` と `WIFI_PASSWORD` に2.4GHz Wi-Fiの情報を記入します。
 3. 自分で長いランダム値を決め、`DEVICE_TOKEN` に記入します。ソース管理・チャットには貼らないでください。
 4. リポジトリ直下で `npx wrangler secret put DEVICE_TOKEN` を実行し、同じ値をCloudflareに保存します。WorkerのAPIはこの設定後に利用できます。
-5. Worker URLと設定済みの `config.py`、ドライバ、`main.py` をPicoへ転送します。`pico/ca.pem` に信頼ルートCA証明書も必要です。時計合わせ後、CENTERでWorkerのメッセージを読み、Web画面から送ったメッセージを表示します。端末は1分ごとにテレメトリを送信します。
+5. Worker URLと設定済みの `config.py`、ドライバ、`main.py`、`ca.pem` をPicoへ転送します。時計合わせ後、CENTERでWorkerのメッセージを読み、Web画面から送ったメッセージを表示します。端末は1分ごとにテレメトリを送信します。
 6. ブラウザで https://pbl.s-t.work を開き、同じトークンを入力して保存します。メッセージ送信と最新テレメトリ表示が使えます。
 
 トークンはCloudflare Worker secret、`pico/config.py`、ブラウザのローカルストレージにのみ設定し、GitHubへpushしないでください。Wi-Fi情報も同様です。
