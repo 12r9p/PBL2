@@ -14,6 +14,12 @@ from pathlib import Path
 
 ROOT = Path(sys.argv[1]).resolve()
 ENTRY = Path(sys.argv[2]).name
+SIMULATOR_DIR = Path(__file__).resolve().parent
+PICO_LIB = SIMULATOR_DIR.parent / "pico" / "lib"
+sys.path.insert(0, str(SIMULATOR_DIR))
+from framebuffer import FrameBuffer as MicroPythonFrameBuffer
+from ssd1680 import SSD1680
+
 CONFIG = json.loads((ROOT / "simulator_config.json").read_text(encoding="utf-8"))
 BUTTONS: dict[str, bool] = {}
 BUTTON_LOCK = threading.Lock()
@@ -22,6 +28,7 @@ DRAW_COMMANDS: list[dict] = []
 FRAME_LOCK = threading.Lock()
 STARTED = host_time.monotonic()
 CURRENT_UPDATED = host_time.strftime("%Y-%m-%dT%H:%M:%SZ", host_time.gmtime())
+PIN_VALUES: dict[str, int] = {}
 
 
 def emit(event: dict) -> None:
@@ -58,11 +65,20 @@ def _record(command: dict) -> None:
             DRAW_COMMANDS.append(command)
 
 
-def _flush_frame(partial: bool = False, region: list[int] | None = None, mode: str = "quality") -> None:
+def _take_draw_commands() -> list[dict]:
     with FRAME_LOCK:
         commands = DRAW_COMMANDS[:]
         DRAW_COMMANDS.clear()
-    emit({"type": "frame", "partial": partial, "region": region, "mode": mode, "width": 296, "height": 152, "commands": commands})
+    return commands
+
+
+PANEL = SSD1680(emit_frame=emit, take_commands=_take_draw_commands)
+
+
+class FrameBuffer(MicroPythonFrameBuffer):
+    def __init__(self, *args, **kwargs):
+        kwargs["record"] = _record
+        super().__init__(*args, **kwargs)
 
 
 class Pin:
@@ -73,16 +89,20 @@ class Pin:
         self.mode = mode
         self.pull = pull
         self.output = 1
+        PIN_VALUES[str(pin)] = 1
 
     def value(self, value=None):
         if value is not None:
             self.output = int(value)
+            PIN_VALUES[str(self.pin)] = self.output
+            if str(self.pin) == "12" and self.output == 1:
+                PANEL.reset()
             return None
         if self.mode == self.OUT:
             return self.output
+        if self._button_name() == "BUSY":
+            return 1 if PANEL.is_busy() else 0
         with BUTTON_LOCK:
-            if self._button_name() == "BUSY":
-                return 0
             return 0 if BUTTONS.get(str(self.pin), False) or BUTTONS.get(self._button_name(), False) else 1
 
     def _button_name(self):
@@ -99,81 +119,8 @@ class Pin:
 class SPI:
     def __init__(self, *args, **kwargs): pass
     def init(self, *args, **kwargs): pass
-    def write(self, data): return len(data)
-
-
-class FrameBuffer:
-    MONO_HLSB, MONO_HMSB, MONO_VLSB, RGB565 = 0, 1, 2, 3
-
-    def __init__(self, buffer=None, width=296, height=152, format=0):
-        self.width, self.height = int(width), int(height)
-        self._pixels: dict[tuple[int, int], int] = {}
-
-    def fill(self, color):
-        _record({"op": "fill", "color": int(color)})
-        self._pixels.clear()
-
-    def text(self, text, x, y, color=1):
-        _record({"op": "text", "text": str(text), "x": int(x), "y": int(y), "color": int(color)})
-
-    def hline(self, x, y, width, color):
-        _record({"op": "line", "x": int(x), "y": int(y), "x2": int(x) + int(width) - 1, "y2": int(y), "color": int(color)})
-
-    def vline(self, x, y, height, color):
-        _record({"op": "line", "x": int(x), "y": int(y), "x2": int(x), "y2": int(y) + int(height) - 1, "color": int(color)})
-
-    def line(self, x1, y1, x2, y2, color):
-        _record({"op": "line", "x": int(x1), "y": int(y1), "x2": int(x2), "y2": int(y2), "color": int(color)})
-
-    def fill_rect(self, x, y, width, height, color):
-        _record({"op": "rect", "x": int(x), "y": int(y), "w": int(width), "h": int(height), "color": int(color), "fill": True})
-
-    def rect(self, x, y, width, height, color):
-        _record({"op": "rect", "x": int(x), "y": int(y), "w": int(width), "h": int(height), "color": int(color), "fill": False})
-
-    def pixel(self, x, y, color=None):
-        point = (int(x), int(y))
-        if color is None:
-            return self._pixels.get(point, 1)
-        if len(self._pixels) < 12000:
-            self._pixels[point] = int(color)
-        return None
-
-
-class EPD:
-    def __init__(self, *args, **kwargs):
-        self.width, self.height = 152, 296
-        self.imageblack = FrameBuffer(bytearray(296 * 152 // 8), 152, 296, FrameBuffer.MONO_HLSB)
-        self.imagered = FrameBuffer(bytearray(296 * 152 // 8), 152, 296, FrameBuffer.MONO_HLSB)
-        self.partial_update_count = 0
-
-    def init(self, *args, **kwargs): return 0
-    def init_partial(self, *args, **kwargs): return 0
-    def init_full(self, *args, **kwargs): return 0
-    def reset(self, *args, **kwargs): return None
-    def sleep(self, *args, **kwargs): return None
-    def module_exit(self, *args, **kwargs): return None
-    def display(self, *args, **kwargs): _flush_frame(False)
-    def display_partial(self, *args, **kwargs):
-        self.partial_update_count += 1
-        region = None
-        if len(args) >= 4:
-            region = [int(value) for value in args[:4]]
-        elif all(key in kwargs for key in ("x", "y", "width", "height")):
-            region = [int(kwargs[key]) for key in ("x", "y", "width", "height")]
-        _flush_frame(True, region, mode="fast")
-    def display_fast(self, *args, **kwargs): _flush_frame(False, mode="fast")
-    def display_Landscape(self, *args, **kwargs): _flush_frame(False)
-    def TurnOnDisplay(self, *args, **kwargs): return None
-    def send_command(self, *args, **kwargs): return None
-    def send_data(self, *args, **kwargs): return None
-    def digital_write(self, *args, **kwargs): return None
-    def digital_read(self, *args, **kwargs): return 0
-    def fill_rect(self, x, y, width, height, color): self.imageblack.fill_rect(x, y, width, height, color)
-    def text(self, text, x, y, color=1): self.imageblack.text(text, x, y, color)
-    def hline(self, x, y, width, color): self.imageblack.hline(x, y, width, color)
-    def vline(self, x, y, height, color): self.imageblack.vline(x, y, height, color)
-    def pixel(self, x, y, color=None): return self.imageblack.pixel(x, y, color)
+    def write(self, data):
+        return PANEL.spi_write(data, PIN_VALUES.get("8", 0))
 
 
 class FakeWLAN:
@@ -227,14 +174,6 @@ class FakeSSLContext:
     def wrap_socket(self, sock, **_): return sock
 
 
-class QRCode:
-    def __init__(self, *args, **kwargs): self.data = []
-    def add_data(self, data): self.data.append(data)
-    def get_matrix(self):
-        n = 29
-        return [[((x * 13 + y * 7 + x * y) % 5) < 2 for x in range(n)] for y in range(n)]
-
-
 def make_module(name: str, **attrs):
     module = types.ModuleType(name)
     for key, value in attrs.items(): setattr(module, key, value)
@@ -256,7 +195,7 @@ time_module = make_module("time", sleep=host_time.sleep, sleep_ms=lambda ms: _sl
 
 def _sleep(seconds):
     if STOP.is_set(): raise SimulationStopped()
-    host_time.sleep(min(max(seconds, 0), 0.2))
+    STOP.wait(max(seconds, 0))
     if STOP.is_set(): raise SimulationStopped()
 
 
@@ -265,10 +204,13 @@ modules = {
     "ssl": ssl_module, "rp2": rp2, "ntptime": ntptime, "ujson": ujson,
     "ubinascii": ubinascii, "time": time_module,
     "utime": time_module,
-    "epaper_2in66_b": make_module("epaper_2in66_b", EPD_2in66_B=EPD),
-    "epaper_2in66": make_module("epaper_2in66", EPD_2in66=EPD),
-    "uQR": make_module("uQR", ERROR_CORRECT_M=0, QRCode=QRCode),
     "config": make_module("config", WIFI_SSID="SIMULATED" if CONFIG.get("wifi") else "", WIFI_PASSWORD="", WORKER_URL="https://simulator.invalid", TLS_CA_FILE="", LOCAL_DEBUG_HTTP=False, DEVICE_TOKEN_FILE=str(ROOT / "device_token.txt")),
+}
+
+firmware_paths = {
+    "epaper_2in66_b": PICO_LIB / "epaper_2in66_b.py",
+    "epaper_2in66": PICO_LIB / "epaper_2in66.py",
+    "uQR": PICO_LIB / "uQR.py",
 }
 
 
@@ -280,10 +222,20 @@ def import_module(name, globals=None, locals=None, fromlist=(), level=0):
             candidate = package + "." + name
             if candidate in uploaded:
                 return uploaded[candidate]
-    if name in modules:
-        return modules[name]
     if name in uploaded:
         return uploaded[name]
+    if name in modules:
+        return modules[name]
+    if name in firmware_paths and firmware_paths[name].is_file():
+        module = types.ModuleType(name)
+        module.__file__ = str(firmware_paths[name])
+        module.__dict__["__builtins__"] = safe_builtins
+        try:
+            exec(compile(firmware_paths[name].read_text(encoding="utf-8"), str(firmware_paths[name]), "exec"), module.__dict__)
+        except Exception:
+            raise
+        uploaded[name] = module
+        return module
     allowed = {"math", "random", "re", "collections", "itertools", "statistics", "typing", "dataclasses", "enum"}
     if name.split(".")[0] in allowed:
         return original_import(name, globals, locals, fromlist, level)
@@ -292,22 +244,25 @@ def import_module(name, globals=None, locals=None, fromlist=(), level=0):
 
 original_import = builtins.__import__
 uploaded = {}
-for path in ROOT.glob("*.py"):
-    if path.name in (ENTRY, "runner.py", "server.py"):
-        continue
+safe_builtins = dict(vars(builtins))
+safe_builtins["__import__"] = import_module
+safe_builtins["print"] = lambda *args, **kwargs: log(" ".join(map(str, args)))
+source_paths = [path for path in sorted(ROOT.glob("*.py")) if path.name not in (ENTRY, "runner.py", "server.py")]
+for path in source_paths:
     module = types.ModuleType(path.stem)
     module.__file__ = str(path)
-    module.__dict__["__builtins__"] = dict(vars(builtins), __import__=import_module, print=lambda *args, **kwargs: log(" ".join(map(str, args))))
+    module.__dict__["__builtins__"] = safe_builtins
+    uploaded[path.stem] = module
+for path in source_paths:
+    if path.name in (ENTRY, "runner.py", "server.py"):
+        continue
+    module = uploaded[path.stem]
     try:
         exec(compile(path.read_text(encoding="utf-8"), str(path), "exec"), module.__dict__)
-        uploaded[path.stem] = module
     except Exception as exc:
         log("{} の読み込みに失敗しました: {}".format(path.name, exc), "error")
 
 
-safe_builtins = dict(vars(builtins))
-safe_builtins["__import__"] = import_module
-safe_builtins["print"] = lambda *args, **kwargs: log(" ".join(map(str, args)))
 entry_path = ROOT / ENTRY
 namespace = {"__name__": "__main__", "__file__": str(entry_path), "__builtins__": safe_builtins}
 try:
