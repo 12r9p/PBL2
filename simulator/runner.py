@@ -52,6 +52,8 @@ def read_controls() -> None:
             elif event.get("type") == "button":
                 with BUTTON_LOCK:
                     BUTTONS[str(event.get("key"))] = bool(event.get("pressed"))
+            elif event.get("type") == "config" and isinstance(event.get("config"), dict):
+                CONFIG.update(event["config"])
         except (ValueError, TypeError):
             continue
 
