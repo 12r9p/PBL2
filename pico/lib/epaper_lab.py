@@ -1152,14 +1152,38 @@ def _run_bad_apple_builtin_preview(display, inputs):
 
 
 def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
-    """Stream and play EPV1 RLE Bad Apple!! video on Ultra (~0.19s / ~5fps) partial refresh."""
-    prev_preset = display.epd.speed_preset
+    """Stream and play EPV1 RLE Bad Apple!! with dedicated 8.3fps anti-red self-cleaning LUT."""
+    epd = display.epd
+    prev_preset = epd.speed_preset
     prev_polish = display.polish_passes
     prev_mode = display.mode
+    prev_adapt = epd.adaptive_partial
+    prev_lut = epd.lut
+
+    # Dedicated video LUT (~120ms @ FR7 = 8.3fps):
+    # - short black (7f = ~56ms): crisp dark silhouette without lifting slow Red (+) particles
+    # - stronger white (10f = ~80ms): negative DC bias continuously sinks any lurking Red
+    # - keep_white=3f (~24ms): white background actively scrubs residual boundary outlines!
+    # - keep_black=0: stationary black never accumulates +15V red creep
+    video_lut = build_partial_lut(
+        swap_polarity=epd.partial_swap_polarity,
+        shake_frames=0,
+        reset_frames=0,
+        white_frames=10,
+        black_frames=7,
+        finish_black=0,
+        keep_black=0,
+        keep_white=3,
+        frame_rate_code=0x7,
+        vgh=epd.vgh,
+        vsh1=epd.vsh1,
+        vsh2=epd.vsh2,
+        vsl=epd.vsl,
+        vcom=epd.vcom,
+    )
 
     try:
         display.set_mode(MODE_FAST)
-        display.set_speed_preset("ultra")
         display.set_polish_passes(0)
         _begin_calib_screen(display)
 
@@ -1167,6 +1191,9 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
             fh = open(path, "rb")
         except OSError:
             print("Bad Apple: {} not found, playing built-in preview.".format(path))
+            epd.adaptive_partial = False
+            epd.lut = video_lut
+            epd._loaded_lut = None
             _run_bad_apple_builtin_preview(display, inputs)
             return
 
@@ -1182,20 +1209,30 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
                 display.show_text("Bad Apple エラー", ["非対応のフォーマットです"], footer="◀/決定: 戻る")
                 return
 
+            epd.adaptive_partial = False
+            epd.lut = video_lut
+            epd._loaded_lut = None
+
             small_buf = bytearray(((w + 7) // 8) * h) if half_res else None
+            full_rect = (0, 0, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT)
             frame_period_ms = max(1, 1000 // max(1, fps))
             paused = False
             played = 0
-            print("Bad Apple EPV1: {}x{}, {} frames @ {}fps (CENTER:Pause, LEFT:Exit)".format(w, h, frame_count, fps))
+            print("Bad Apple EPV1: {}x{}, {} frames @ {}fps (Video LUT ~120ms, CENTER:Pause, LEFT:Exit)".format(
+                w, h, frame_count, fps
+            ))
 
             while True:
                 fh.seek(11)
+                last_kick_ms = time.ticks_ms()
                 for _ in range(frame_count):
                     if inputs is not None:
                         keys = inputs.poll()
                         if any(k in ("LEFT", "BOOTSEL") for k in keys):
+                            epd.finish_partial(wait=True)
                             return
                         if "CENTER" in keys:
+                            epd.finish_partial(wait=True)
                             paused = not paused
                             print("Bad Apple:", "Paused" if paused else "Resumed")
                         while paused:
@@ -1209,8 +1246,10 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
                             time.sleep_ms(20)
                     else:
                         if played >= 5:
+                            epd.finish_partial(wait=True)
                             return
 
+                    # 1. Read & decode NEXT frame while SSD1680 is still busy with PREVIOUS frame!
                     len_bytes = fh.read(2)
                     if len(len_bytes) < 2:
                         break
@@ -1219,20 +1258,30 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
                     if len(payload) < plen:
                         break
 
-                    t0 = time.ticks_ms()
                     if half_res:
                         _decode_packbits(payload, small_buf)
                         _upscale_2x_148x76(small_buf, display.black_buf)
                     else:
                         _decode_packbits(payload, display.black_buf)
-                    display.red.fill(COLOR_WHITE)
-                    display.flush(_internal=True)
-                    played += 1
 
-                    elapsed = time.ticks_diff(time.ticks_ms(), t0)
-                    if elapsed < frame_period_ms:
+                    # 2. Wait for previous partial refresh to finish (plus FPS pacing if ahead)
+                    epd.finish_partial(wait=True)
+                    now = time.ticks_ms()
+                    elapsed = time.ticks_diff(now, last_kick_ms)
+                    if played > 0 and elapsed < frame_period_ms:
                         time.sleep_ms(frame_period_ms - elapsed)
+
+                    # 3. Rotate into epd.buffer_black and kick non-blocking partial immediately!
+                    display._sync_black(full_rect)
+                    last_kick_ms = time.ticks_ms()
+                    epd.start_partial(0, 0, epd.width, epd.height)
+                    played += 1
+                epd.finish_partial(wait=True)
     finally:
+        epd.finish_partial(wait=True)
+        epd.adaptive_partial = prev_adapt
+        epd.lut = prev_lut
+        epd._loaded_lut = None
         display.set_mode(prev_mode)
         display.set_speed_preset(prev_preset)
         display.set_polish_passes(prev_polish)
