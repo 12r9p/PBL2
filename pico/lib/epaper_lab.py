@@ -1160,19 +1160,18 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
     prev_adapt = epd.adaptive_partial
     prev_lut = epd.lut
 
-    # Dedicated video LUT (~120ms @ FR7 = 8.3fps):
-    # - short black (7f = ~56ms): crisp dark silhouette without lifting slow Red (+) particles
-    # - stronger white (10f = ~80ms): negative DC bias continuously sinks any lurking Red
-    # - keep_white=3f (~24ms): white background actively scrubs residual boundary outlines!
-    # - keep_black=0: stationary black never accumulates +15V red creep
+    # Dedicated video LUT (~136ms @ FR7 = 7.3fps):
+    # - black=11f (~88ms) + keep_black=2f (~16ms): deep black AND scrubs white outlines inside black!
+    # - white=12f (~96ms) + keep_white=3f (~24ms): stronger negative DC bias (15f W vs 13f B)
+    #   keeps red particles sunk while scrubbing black outlines inside white!
     video_lut = build_partial_lut(
         swap_polarity=epd.partial_swap_polarity,
         shake_frames=0,
         reset_frames=0,
-        white_frames=10,
-        black_frames=7,
+        white_frames=12,
+        black_frames=11,
         finish_black=0,
-        keep_black=0,
+        keep_black=2,
         keep_white=3,
         frame_rate_code=0x7,
         vgh=epd.vgh,
