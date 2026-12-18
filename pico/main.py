@@ -196,17 +196,26 @@ def poll_display_message(display, token, last_updated_at, cache=None):
     updated_at = message.get("updated_at")
     if not updated_at or updated_at == last_updated_at:
         return last_updated_at
-    text = message.get("message", "") or ""
+    location = (message.get("location") or "").strip()
+    text = (message.get("message") or "").strip()
     black_bitmap = message.get("bitmap_black")
     red_bitmap = message.get("bitmap_red")
     if cache is not None:
         cache["black"] = black_bitmap
         cache["red"] = red_bitmap
-        cache["text"] = str(text)
+        cache["location"] = location
+        cache["text"] = text
+        cache["updated_at"] = updated_at
     if black_bitmap and red_bitmap:
         display.show_bitmap(black_bitmap, red_bitmap, clean=True)
     else:
-        display.show_text("新着メッセージ", [str(text)[:22], "メッセージを受信しました"], clean=True)
+        display.show_teacher_board(
+            location,
+            text,
+            updated_at=updated_at,
+            footer="決定:更新  矢印:メニュー",
+            clean=True,
+        )
     try:
         https_json("POST", "/api/device/message/ack", {"updated_at": updated_at}, token=token)
     except Exception as exc:
@@ -233,7 +242,9 @@ def main():
         "screen": "home",   # "home", "menu", "overlay", "sleeping"
         "alert_active": False,
         "last_input_ms": time.ticks_ms(),
-        "last_msg": {"black": None, "red": None, "text": ""},
+        "home_entered_ms": time.ticks_ms(),
+        "home_needs_full_clean": True,
+        "last_msg": {"black": None, "red": None, "location": "", "text": "", "updated_at": ""},
     }
 
     def clear_alert_border():
@@ -246,20 +257,30 @@ def main():
             display.set_border("red")
             state["alert_active"] = True
 
-    def show_home(clean=False):
+    def show_home(clean=False, force_full=False):
         state["screen"] = "home"
         msg = state["last_msg"]
         if msg["black"] and msg["red"]:
-            display.show_bitmap(msg["black"], msg["red"], clean=clean)
-        elif msg["text"]:
-            display.show_text("教員メッセージ", [msg["text"][:22], "決定:更新  矢印:メニュー"], clean=clean)
+            display.show_bitmap(msg["black"], msg["red"], force_full=force_full, clean=clean)
+        elif msg["location"] or msg["text"]:
+            display.show_teacher_board(
+                msg["location"],
+                msg["text"],
+                updated_at=msg["updated_at"],
+                footer="決定:更新  矢印:メニュー",
+                force_full=force_full,
+                clean=clean,
+            )
         else:
             display.show_text(
                 "端末接続済み",
                 ["pbl.s-t.work から", "現在地・伝言を登録できます", "決定: 最新を取得"],
                 footer="矢印キー: メニューを開く",
+                force_full=force_full,
                 clean=clean,
             )
+        state["home_entered_ms"] = time.ticks_ms()
+        state["home_needs_full_clean"] = not force_full
 
     def fetch_message():
         if not (wifi_ok and state["token"]):
@@ -274,6 +295,8 @@ def main():
             if state["last_message_updated"] != prev:
                 nav.close()
                 state["screen"] = "home"
+                state["home_entered_ms"] = time.ticks_ms()
+                state["home_needs_full_clean"] = True
                 trigger_alert_border()
             elif not nav.visible:
                 show_home(clean=False)
@@ -343,7 +366,20 @@ def main():
                 state["token"], state["claim_url"] = request_pairing()
                 state["paired"] = False
             if state["paired"]:
-                show_home(clean=False)
+                try:
+                    prev = state["last_message_updated"]
+                    state["last_message_updated"] = poll_display_message(
+                        display, state["token"], prev, cache=state["last_msg"]
+                    )
+                    if state["last_message_updated"] != prev:
+                        state["screen"] = "home"
+                        state["home_entered_ms"] = time.ticks_ms()
+                        state["home_needs_full_clean"] = True
+                    else:
+                        show_home(clean=False)
+                except Exception as init_msg_exc:
+                    print("Initial message fetch failed:", init_msg_exc)
+                    show_home(clean=False)
             else:
                 draw_pairing(display, state["claim_url"])
         except Exception as exc:
@@ -412,6 +448,19 @@ def main():
                         state["screen"] = "menu"
                         nav.open(clean=False, reset_cursor=True)
 
+            # Home 1-minute auto 20s full refresh (draws crisp zero-ghosting final board once)
+            clean_s = ui_state["cfg"].get("home_full_clean_s", 60)
+            if (
+                clean_s > 0
+                and state["paired"]
+                and state["screen"] == "home"
+                and state["home_needs_full_clean"]
+                and not display.is_busy()
+                and time.ticks_diff(time.ticks_ms(), state["home_entered_ms"]) >= clean_s * 1000
+            ):
+                print("Home 20s full clean refresh triggered after {}s.".format(clean_s))
+                show_home(force_full=True)
+
             # Honor Auto Sleep when idle on Home
             auto_s = ui_state["cfg"].get("auto_sleep_s", 0)
             if (
@@ -467,6 +516,8 @@ def main():
                     if state["last_message_updated"] != prev:
                         nav.close()
                         state["screen"] = "home"
+                        state["home_entered_ms"] = time.ticks_ms()
+                        state["home_needs_full_clean"] = True
                         trigger_alert_border()
                 except Exception as exc:
                     print("Message polling failed:", exc)

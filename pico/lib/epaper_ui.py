@@ -277,6 +277,34 @@ def clip_text(text, max_px):
     return "".join(out)
 
 
+def wrap_text(text, max_px, max_lines=3):
+    """Wrap mixed ASCII/Japanese text into lines fitting within max_px."""
+    lines = []
+    for para in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if not para:
+            if len(lines) < max_lines:
+                lines.append("")
+            continue
+        cur = []
+        w = 0
+        for ch in para:
+            cw = 8 if (ord(ch) < 0x80 or jp_font is None) else jp_font.FONT_W
+            if cur and w + cw > max_px:
+                lines.append("".join(cur))
+                if len(lines) >= max_lines:
+                    return lines
+                cur = [ch]
+                w = cw
+            else:
+                cur.append(ch)
+                w += cw
+        if cur and len(lines) < max_lines:
+            lines.append("".join(cur))
+        if len(lines) >= max_lines:
+            return lines
+    return lines or [""]
+
+
 def draw_text(fb, text, x, y, color=COLOR_BLACK):
     """Draw mixed Japanese (12x12) and ASCII (8x8, baseline-aligned at y+2) text."""
     s = str(text)
@@ -749,6 +777,50 @@ class Display:
             draw_text(self.canvas, clip_text(footer, self.width - 12), 6, 137, COLOR_BLACK)
 
         if clean and self.mode == MODE_FAST and not accent_red and not force_full:
+            self.fast_clear()
+        self.flush(force_full=force_full)
+
+    def show_teacher_board(
+        self,
+        location,
+        message,
+        updated_at=None,
+        footer=None,
+        force_full=False,
+        clean=False,
+    ):
+        """Render the Teacher Location / Message Board layout matching src/index.ts."""
+        self.clear_canvas()
+        fb = self.canvas
+        title_plane = self.red if (self.mode == MODE_QUALITY or force_full) else fb
+        draw_text(title_plane, "教員案内", 8, 5, COLOR_BLACK)
+        right_tag = "TEACHER BOARD"
+        if updated_at and len(str(updated_at)) >= 16 and "T" in str(updated_at):
+            right_tag = str(updated_at)[11:16] + " UTC"
+        draw_text(fb, right_tag, self.width - 8 - text_width(right_tag), 5, COLOR_BLACK)
+        fb.hline(6, 21, self.width - 12, COLOR_BLACK)
+
+        # Location section (現在地)
+        loc_str = str(location or "").strip() or "場所未設定"
+        fb.rect(8, 27, 46, 16, COLOR_BLACK)
+        draw_text(fb, "現在地", 13, 29, COLOR_BLACK)
+        draw_text(fb, clip_text(loc_str, self.width - 70), 62, 29, COLOR_BLACK)
+        for dx in range(6, self.width - 6, 3):
+            fb.pixel(dx, 48, COLOR_BLACK)
+
+        # Message section (教員からのメッセージ)
+        msg_str = str(message or "").strip() or "メッセージ未登録"
+        draw_text(fb, "教員からのメッセージ", 8, 53, COLOR_BLACK)
+        max_lines = 3 if footer else 4
+        wrapped = wrap_text(msg_str, self.width - 16, max_lines=max_lines)
+        for idx, line in enumerate(wrapped):
+            draw_text(fb, line, 8, 72 + idx * 19, COLOR_BLACK)
+
+        if footer:
+            fb.hline(6, 132, self.width - 12, COLOR_BLACK)
+            draw_text(fb, clip_text(footer, self.width - 16), 8, 137, COLOR_BLACK)
+
+        if clean and self.mode == MODE_FAST and not force_full:
             self.fast_clear()
         self.flush(force_full=force_full)
 

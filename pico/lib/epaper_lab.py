@@ -96,6 +96,13 @@ AUTO_SLEEP_MAP = {
     "15分": 900,
 }
 
+HOME_CLEAN_MAP = {
+    "1分 (20s)": 60,
+    "3分 (20s)": 180,
+    "5分 (20s)": 300,
+    "OFF":       0,
+}
+
 ROTATION_MAP = {
     "0度":   0,
     "180度": 180,
@@ -108,6 +115,7 @@ DEFAULT_APP_CONFIG = {
     "alert_border": True,
     "poll_s": 5,
     "auto_sleep_s": 0,
+    "home_full_clean_s": 60,
     "keep_warm": True,
     "rotation": 0,
     "theme": THEME_LIGHT,
@@ -785,6 +793,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         cfg["alert_border"] = bool(alert_border_item.value)
         cfg["poll_s"] = POLL_MAP.get(poll_item.value, 5)
         cfg["auto_sleep_s"] = AUTO_SLEEP_MAP.get(auto_sleep_item.value, 0)
+        cfg["home_full_clean_s"] = HOME_CLEAN_MAP.get(home_clean_item.value, 60)
         cfg["keep_warm"] = bool(keep_warm_item.value)
         cfg["rotation"] = display.rotation
         cfg["theme"] = display.theme
@@ -821,6 +830,10 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
     def on_auto_sleep(val):
         cfg["auto_sleep_s"] = AUTO_SLEEP_MAP.get(val, 0)
         print("Auto sleep ->", val, "({}s)".format(cfg["auto_sleep_s"]))
+
+    def on_home_clean(val):
+        cfg["home_full_clean_s"] = HOME_CLEAN_MAP.get(val, 60)
+        print("Home full clean ->", val, "({}s)".format(cfg["home_full_clean_s"]))
 
     def on_keep_warm(val):
         cfg["keep_warm"] = bool(val)
@@ -919,6 +932,12 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         ["OFF", "1分", "5分", "15分"],
         value=_key_for_value(AUTO_SLEEP_MAP, cfg.get("auto_sleep_s", 0), "OFF"),
         on_change=on_auto_sleep,
+    )
+    home_clean_item = ChoiceItem(
+        "ホーム自動清書",
+        ["1分 (20s)", "3分 (20s)", "5分 (20s)", "OFF"],
+        value=_key_for_value(HOME_CLEAN_MAP, cfg.get("home_full_clean_s", 60), "1分 (20s)"),
+        on_change=on_home_clean,
     )
     keep_warm_item = ToggleItem("高速待機", value=cfg.get("keep_warm", True), on_change=on_keep_warm)
     rotation_item = ChoiceItem(
@@ -1167,6 +1186,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         alert_border_item.value = True
         poll_item.value = "5秒"
         auto_sleep_item.value = "OFF"
+        home_clean_item.value = "1分 (20s)"
         keep_warm_item.value = True
         rotation_item.value = "0度"
         speed_item.value = "高速 .38s"
@@ -1220,6 +1240,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
             poll_item,
             auto_sleep_item,
             keep_warm_item,
+            home_clean_item,
             border_item,
             ActionItem("設定を保存", tag="[保存]", on_select=on_save_settings),
         ],
@@ -1323,25 +1344,35 @@ def run_lab(display=None, inputs=None):
     running = [True]
     boot_ms = time.ticks_ms()
     demo_msgs = [
-        ("教員メッセージボード", ["現在地: 2階 職員室", "授業中です。15時ごろ", "職員室へ戻ります。", "矢印キーでメニューを開けます"]),
-        ("新着メッセージ #1", ["現在地: 体育館前", "部活動の指導中です。", "急用は職員室まで。", "決定: 赤枠解除 / 次へ"]),
-        ("新着メッセージ #2", ["現在地: 3階 302教室", "会議中です（14:30〜）", "終了後すぐ戻ります。", "決定: 赤枠解除 / 次へ"]),
+        ("2階 職員室", "授業中です。15時ごろ職員室へ戻ります。"),
+        ("体育館前", "部活動の指導中です。急用は職員室までお願いします。"),
+        ("3階 302教室", "会議中です（14:30〜）。終了後すぐ戻ります。"),
     ]
     state = {
         "screen": "home",   # "home", "menu", "overlay", "sleeping"
         "msg_idx": 0,
         "alert_active": False,
         "last_input_ms": time.ticks_ms(),
+        "home_entered_ms": time.ticks_ms(),
+        "home_needs_full_clean": True,
     }
 
-    def render_home(clean=False):
+    def render_home(clean=False, force_full=False):
         state["screen"] = "home"
-        title, lines = demo_msgs[state["msg_idx"]]
-        display.show_text(title, lines, footer="決定:更新  矢印:メニュー", clean=clean)
+        loc, msg = demo_msgs[state["msg_idx"]]
+        display.show_teacher_board(
+            loc,
+            msg,
+            footer="決定:更新  矢印:メニュー",
+            force_full=force_full,
+            clean=clean,
+        )
+        state["home_entered_ms"] = time.ticks_ms()
+        state["home_needs_full_clean"] = not force_full
 
     def demo_sync():
         state["msg_idx"] = (state["msg_idx"] + 1) % len(demo_msgs)
-        render_home(clean=False)
+        render_home(clean=False, force_full=False)
         if ui_state["cfg"].get("alert_border", True):
             display.set_border("red")
             state["alert_active"] = True
@@ -1405,6 +1436,18 @@ def run_lab(display=None, inputs=None):
                             state["alert_active"] = False
                         state["screen"] = "menu"
                         nav.open(clean=False, reset_cursor=True)
+
+            # Home 1-minute auto 20s full refresh (draws crisp zero-ghosting final board once)
+            clean_s = ui_state["cfg"].get("home_full_clean_s", 60)
+            if (
+                clean_s > 0
+                and state["screen"] == "home"
+                and state["home_needs_full_clean"]
+                and not display.is_busy()
+                and time.ticks_diff(time.ticks_ms(), state["home_entered_ms"]) >= clean_s * 1000
+            ):
+                print("Home 20s full clean refresh triggered after {}s.".format(clean_s))
+                render_home(force_full=True)
 
             # Honor Auto Sleep timer when idle on Home
             auto_s = ui_state["cfg"].get("auto_sleep_s", 0)
