@@ -1512,9 +1512,9 @@ class Menu:
         if self.footer is not None:
             hint = str(self.footer)
         elif self.on_back is not None:
-            hint = "▲▼選択 ▶開く ◀戻る"
+            hint = "◀戻る ▶開く ▲▼選択"
         else:
-            hint = "▲▼選択 ▶/決定:開く"
+            hint = "▶/決定:開く ▲▼選択"
         draw_text(fb, clip_text(hint, LANDSCAPE_WIDTH - 16), 8, 137, COLOR_BLACK)
 
     def _draw_popup_row(self, opt_idx):
@@ -1559,7 +1559,7 @@ class Menu:
             self._draw_popup_row(idx)
 
         self._draw_dotted_hline(px + 6, py + ph - 17, pw - 12)
-        draw_text(fb, clip_text("決定:OK ◀戻る", pw - 14), px + 8, py + ph - 15, COLOR_BLACK)
+        draw_text(fb, clip_text("◀戻る 決定:OK", pw - 14), px + 8, py + ph - 15, COLOR_BLACK)
 
     def _render_canvas(self):
         self.display.clear_canvas()

@@ -796,7 +796,7 @@ def run_before_after_demo(display, inputs=None):
         # Footer
         fb.hline(6, 132, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
         fb.fill_rect(0, 134, LANDSCAPE_WIDTH, 18, COLOR_WHITE)
-        draw_text(fb, "▲▼操作 ▶/決定:切替 ◀戻る", 8, 137, COLOR_BLACK)
+        draw_text(fb, "◀戻る ▶/決定:切替 ▲▼操作", 8, 137, COLOR_BLACK)
 
     draw_screen(full_frame=True)
     display.flush(_internal=True)
@@ -971,7 +971,7 @@ def run_snake_game(display, inputs=None):
             _draw_round_rect(fb, bx, by, bw, bh)
             draw_text(fb, "ゲームオーバー", bx + 36, by + 8, COLOR_BLACK)
             draw_text(fb, "得点: {}  最高: {}".format(score, best), bx + 20, by + 26, COLOR_BLACK)
-            draw_text(fb, "決定:再戦 ◀戻る", bx + 20, by + 44, COLOR_BLACK)
+            draw_text(fb, "◀戻る 決定:再戦", bx + 20, by + 44, COLOR_BLACK)
             display.flush(rect=(bx, by, bw, bh), _internal=True)
 
             if inputs is None:
