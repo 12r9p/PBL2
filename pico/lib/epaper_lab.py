@@ -108,6 +108,11 @@ ROTATION_MAP = {
     "180度": 180,
 }
 
+ACCENT_MAP = {
+    "赤+黒": "red",
+    "黒のみ": "black",
+}
+
 POLISH_STEPS = (0, 1, 2, 3, 4, 5)
 
 DEFAULT_APP_CONFIG = {
@@ -118,6 +123,7 @@ DEFAULT_APP_CONFIG = {
     "home_full_clean_s": 60,
     "keep_warm": True,
     "rotation": 0,
+    "accent_color": "red",
     "theme": THEME_LIGHT,
     "mode": MODE_FAST,
     "speed_preset": "turbo260",
@@ -796,6 +802,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         cfg["home_full_clean_s"] = HOME_CLEAN_MAP.get(home_clean_item.value, 60)
         cfg["keep_warm"] = bool(keep_warm_item.value)
         cfg["rotation"] = display.rotation
+        cfg["accent_color"] = display.accent_color
         cfg["theme"] = display.theme
         cfg["mode"] = display.mode
         cfg["speed_preset"] = display.epd.speed_preset
@@ -847,6 +854,12 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         if inputs is not None:
             inputs.set_rotated_180(deg == 180)
         print("Rotation -> {} deg".format(deg))
+
+    def on_accent(val):
+        col = ACCENT_MAP.get(val, "red")
+        cfg["accent_color"] = col
+        display.set_accent_color(col)
+        print("Accent color ->", col)
 
     def on_save_settings():
         ok = save_app_config(_capture_cfg(), settings_path)
@@ -945,6 +958,12 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         ["0度", "180度"],
         value=_key_for_value(ROTATION_MAP, cfg.get("rotation", 0), "0度"),
         on_change=on_rotation,
+    )
+    accent_item = ChoiceItem(
+        "清書の色",
+        ["赤+黒", "黒のみ"],
+        value=_key_for_value(ACCENT_MAP, cfg.get("accent_color", "red"), "赤+黒"),
+        on_change=on_accent,
     )
 
     speed_val = "3色 20.0s" if cfg.get("mode") == MODE_QUALITY else _key_for_value(
@@ -1084,6 +1103,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
     def apply_loaded_cfg():
         display.set_theme(cfg.get("theme", THEME_LIGHT))
         display.set_rotation(cfg.get("rotation", 0))
+        display.set_accent_color(cfg.get("accent_color", "red"))
         display.set_keep_analog(cfg.get("keep_warm", True))
         if inputs is not None:
             inputs.set_led_enabled(cfg.get("led", True))
@@ -1189,6 +1209,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         home_clean_item.value = "1分 (20s)"
         keep_warm_item.value = True
         rotation_item.value = "0度"
+        accent_item.value = "赤+黒"
         speed_item.value = "高速 .38s"
         vcom_item.value = "-0.90V(24)"
         source_v_item.value = "15.0V 標準"
@@ -1227,6 +1248,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
             easy_red_item,
             theme_item,
             rotation_item,
+            accent_item,
         ],
     )
 

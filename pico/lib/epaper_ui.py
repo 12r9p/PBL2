@@ -508,12 +508,14 @@ class Display:
         fresh_profile=None,
         vcom=0x24,
         rotation=0,
+        accent_color="red",
     ):
         self.width = LANDSCAPE_WIDTH
         self.height = LANDSCAPE_HEIGHT
         self.mode = mode if mode in (MODE_FAST, MODE_QUALITY) else MODE_FAST
         self.theme = theme if theme in (THEME_LIGHT, THEME_DARK) else THEME_LIGHT
         self.rotation = 180 if int(rotation) == 180 else 0
+        self.accent_color = "red" if accent_color == "red" else "black"
         self.white_start = bool(white_start)
         self.full_refresh_every = max(0, int(full_refresh_every))
         self.keep_analog = bool(keep_analog)
@@ -572,6 +574,10 @@ class Display:
         """Set landscape orientation: 0 (standard) or 180 (upside-down)."""
         deg = 180 if int(degrees) == 180 else 0
         self.rotation = deg
+
+    def set_accent_color(self, color):
+        """Set accent color for full-clean boards ('red' or 'black')."""
+        self.accent_color = "red" if color == "red" else "black"
 
     def set_keep_analog(self, enabled):
         """Toggle Keep-Warm analog rails between consecutive partial updates."""
@@ -636,6 +642,7 @@ class Display:
         self.mode = MODE_FAST
         self.theme = THEME_LIGHT
         self.rotation = 0
+        self.accent_color = "red"
         self.keep_analog = True
         self.epd.keep_analog_in_partial = True
         self.full_refresh_every = 0
@@ -728,9 +735,10 @@ class Display:
         # Fast B/W mode
         if self._needs_clean_baseline():
             if self.white_start:
-                # Use ~4s white-first fast wipe for periodic cleans; 20s OTP Clear on first boot / after red
-                if self.epd._has_full_frame and not self.epd.red_plane_visible:
-                    self.epd.fast_white_wipe()
+                # Use ~3.6-3.8s white-first blinking wipe (clears both black ghosting AND red ink!)
+                # instead of stalling for 20s OTP Clear when returning from a red-accented Home screen.
+                if self.epd._has_full_frame:
+                    self.epd.fast_white_wipe(clear_red=True)
                 else:
                     self.epd.Clear(0xFF, 0xFF)
                 self._sync_black(full_rect)
@@ -767,25 +775,25 @@ class Display:
         self._partial_count += 1
         self._last_activity_ms = time.ticks_ms()
 
-    def fast_clear(self, allow_cold=False):
-        """Run a ~3.6s B/W equalize + deep white wipe (ideal before big screen switches)."""
+    def fast_clear(self, allow_cold=False, clear_red=True):
+        """Run a ~3.6s B/W equalize + deep white wipe (clears red ink too when clear_red=True)."""
         self.wait_idle()
         self._pending_dirty = None
         self._render_dirty = False
-        self.epd.fast_white_wipe(allow_cold=allow_cold)
+        self.epd.fast_white_wipe(allow_cold=allow_cold, clear_red=clear_red)
         self._partial_count = 0
         self._last_activity_ms = time.ticks_ms()
 
     def force_clean(self, fast=True):
-        """Force a clean refresh (~3.8s fast wipe or 20s full OTP clear) and redraw canvas."""
+        """Force a clean refresh (~3.6s fast wipe or 20s full OTP clear) and redraw canvas."""
         self.wait_idle()
         self._pending_dirty = None
         self._render_dirty = False
         has_red = _buffer_has_ink(self.red_buf)
         full_rect = (0, 0, self.width, self.height)
         if self.mode == MODE_FAST and self.white_start and not has_red:
-            if fast and self.epd._has_full_frame and not self.epd.red_plane_visible:
-                self.epd.fast_white_wipe()
+            if fast and self.epd._has_full_frame:
+                self.epd.fast_white_wipe(clear_red=True)
             else:
                 self.epd.Clear(0xFF, 0xFF)
             self._sync_black(full_rect)
@@ -947,9 +955,8 @@ class Display:
         """Render the 教員the room layout (2x large location, clean message, no instructions)."""
         self.clear_canvas()
         fb = self.canvas
-        # Keep red plane blank in FAST mode even on 20s full clean so opening Menu
-        # right after the 1-min clean never triggers a 20s red-erasing Clear!
-        title_plane = self.red if self.mode == MODE_QUALITY else fb
+        use_red = (self.mode == MODE_QUALITY or force_full) and (self.accent_color == "red")
+        title_plane = self.red if use_red else fb
         draw_text(title_plane, "教員the room", 8, 4, COLOR_BLACK)
         if updated_at and len(str(updated_at)) >= 16 and "T" in str(updated_at):
             right_tag = str(updated_at)[11:16]
@@ -958,7 +965,7 @@ class Display:
 
         # Location section (現在地 — 2x large 24px font!)
         loc_str = str(location or "").strip() or "場所未設定"
-        draw_text(fb, "現在地", 8, 24, COLOR_BLACK)
+        draw_text(title_plane, "現在地", 8, 24, COLOR_BLACK)
         loc_scale = 2 if text_width(loc_str, scale=2) <= (self.width - 16) else 1
         loc_y = 38 if loc_scale == 2 else 44
         draw_text(fb, clip_text(loc_str, self.width - 16, scale=loc_scale), 8, loc_y, COLOR_BLACK, scale=loc_scale)

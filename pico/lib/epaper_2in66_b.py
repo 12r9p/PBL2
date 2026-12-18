@@ -1401,31 +1401,35 @@ class EPD_2in66_B:
         else:
             buf[:] = bytes([v]) * len(buf)
 
-    def fast_white_wipe(self, allow_cold=False):
+    def fast_white_wipe(self, allow_cold=False, clear_red=False):
         """Official-style ~3.6s blinking B/W reset (W->B->W->B->W->B->Deep-W) with zero dead wait.
 
         Breaks stubborn microcapsule particle clumping like the 20s OTP reset while
         keeping analog rails warm so the very next screen draws immediately after white!
-        Falls back to full 20s Clear(0xff, 0xff) only if red ink is on screen (or cold boot
-        unless allow_cold=True).
+        When clear_red=True, uses boosted white-first negative pulses (-15V) to sink
+        surface red (+) particles as well, replacing the 20s OTP Clear with ~3.8s!
         """
         if self._pending_partial is not None:
             self.finish_partial(wait=True)
-        if (not self._has_full_frame and not allow_cold) or self.red_plane_visible:
+        had_red = bool(self.red_plane_visible)
+        if (not self._has_full_frame and not allow_cold) or (had_red and not clear_red):
             self.Clear(0xFF, 0xFF)
             return
         if not self._has_full_frame:
             self._has_full_frame = True
-            self.red_plane_visible = False
 
         frame_bytes = self.height * (self.width // 8)
         all_black = bytes([0x00]) * frame_bytes
         all_white = bytes([0xFF]) * frame_bytes
 
+        # Boost white-sink frames slightly when clearing baked red (+) ink (~3.8s total)
+        w_frames = 30 if had_red else 24
+        final_w_frames = 46 if had_red else 38
+
         w_blink_lut = build_partial_lut(
             swap_polarity=self.partial_swap_polarity,
             shake_frames=4, shake_pairs=1, reset_frames=0,
-            white_frames=24, black_frames=0, finish_black=0,
+            white_frames=w_frames, black_frames=0, finish_black=0,
             keep_black=0, keep_white=3, frame_rate_code=0x4,
             vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
         )
@@ -1439,7 +1443,7 @@ class EPD_2in66_B:
         final_w_lut = build_partial_lut(
             swap_polarity=self.partial_swap_polarity,
             profile="deep",
-            white_frames=38,
+            white_frames=final_w_frames,
             keep_white=4,
             vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
         )
@@ -1483,6 +1487,7 @@ class EPD_2in66_B:
         self._unpolished_rect = None
         self._last_partial_rect = (0, 0, self.width, self.height)
         self._polish_stage = 0
+        self.red_plane_visible = False
         self.partial_update_count = 0
         self.last_partial_kind = "WIPE"
 
