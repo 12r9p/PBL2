@@ -275,7 +275,8 @@ class Display:
         self.epd.set_frame_rate(fr_code)
 
     def set_fresh_pulses(self, white_frames=None, black_frames=None,
-                         finish_black=None, keep_white=None):
+                         finish_black=None, keep_white=None,
+                         keep_black=None, reset_frames=None):
         """Apply calibrated pulse timings directly to the active fresh LUT."""
         self.wait_idle()
         self.epd.set_fresh_pulses(
@@ -283,6 +284,8 @@ class Display:
             black_frames=black_frames,
             finish_black=finish_black,
             keep_white=keep_white,
+            keep_black=keep_black,
+            reset_frames=reset_frames,
         )
 
     def set_border(self, mode):
@@ -295,6 +298,7 @@ class Display:
         self.wait_idle()
         self.mode = MODE_FAST
         self.theme = THEME_LIGHT
+        self.full_refresh_every = 0
         self.polish_passes = 2
         self.auto_polish = True
         self.epd.reset_defaults()
@@ -375,8 +379,11 @@ class Display:
         # Fast B/W mode
         if self._needs_clean_baseline():
             if self.white_start:
-                # Full clean to pure white (zero baked-black pixels), then crisp [FRESH] draw
-                self.epd.Clear(0xFF, 0xFF)
+                # Use ~4s white-first fast wipe for periodic cleans; 20s OTP Clear on first boot / after red
+                if self.epd._has_full_frame and not self.epd.red_plane_visible:
+                    self.epd.fast_white_wipe()
+                else:
+                    self.epd.Clear(0xFF, 0xFF)
                 self._sync_black(full_rect)
                 self.epd.display_partial(0, 0, self.epd.width, self.epd.height)
                 self._partial_count = 0
@@ -1001,12 +1008,14 @@ class Menu:
 
         pages = self.total_pages()
         if pages > 1:
-            px = LANDSCAPE_WIDTH - 8 - pages * 14
+            step = 14 if pages <= 5 else 10
+            pill_w = 10 if pages <= 5 else 7
+            px = LANDSCAPE_WIDTH - 8 - pages * step
             for p in range(pages):
                 if p == self.page:
-                    fb.fill_rect(px + p * 14, 141, 10, 6, COLOR_BLACK)
+                    fb.fill_rect(px + p * step, 141, pill_w, 6, COLOR_BLACK)
                 else:
-                    fb.rect(px + p * 14, 141, 10, 6, COLOR_BLACK)
+                    fb.rect(px + p * step, 141, pill_w, 6, COLOR_BLACK)
 
     def _draw_popup_row(self, opt_idx):
         fb = self.display.canvas

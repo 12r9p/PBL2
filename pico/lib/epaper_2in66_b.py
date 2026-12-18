@@ -457,6 +457,8 @@ class EPD_2in66_B:
         self._fresh_black_ovr = None
         self._fresh_finish_ovr = None
         self._fresh_keep_w_ovr = None
+        self._fresh_keep_b_ovr = None
+        self._fresh_reset_ovr = None
         self._rebuild_all_luts()
 
         self.spi = SPI(1)
@@ -508,9 +510,11 @@ class EPD_2in66_B:
         self.lut_fresh = build_partial_lut(
             swap_polarity=self.partial_swap_polarity,
             profile=self.fresh_profile,
+            reset_frames=self._fresh_reset_ovr,
             white_frames=self._fresh_white_ovr,
             black_frames=self._fresh_black_ovr,
             finish_black=self._fresh_finish_ovr,
+            keep_black=self._fresh_keep_b_ovr,
             keep_white=self._fresh_keep_w_ovr,
             frame_rate_code=fr_ovr,
             vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
@@ -546,19 +550,26 @@ class EPD_2in66_B:
         self._fresh_black_ovr = None
         self._fresh_finish_ovr = None
         self._fresh_keep_w_ovr = None
+        self._fresh_keep_b_ovr = None
+        self._fresh_reset_ovr = None
         self._rebuild_all_luts()
 
     def set_fresh_pulses(self, white_frames=None, black_frames=None,
-                         finish_black=None, keep_white=None):
+                         finish_black=None, keep_white=None,
+                         keep_black=None, reset_frames=None):
         """Apply calibrated pulse lengths directly to the active fresh LUT."""
         if white_frames is not None:
-            self._fresh_white_ovr = int(white_frames)
+            self._fresh_white_ovr = max(4, int(white_frames))
         if black_frames is not None:
-            self._fresh_black_ovr = int(black_frames)
+            self._fresh_black_ovr = max(4, int(black_frames))
         if finish_black is not None:
-            self._fresh_finish_ovr = int(finish_black)
+            self._fresh_finish_ovr = max(0, int(finish_black))
         if keep_white is not None:
-            self._fresh_keep_w_ovr = int(keep_white)
+            self._fresh_keep_w_ovr = max(0, int(keep_white))
+        if keep_black is not None:
+            self._fresh_keep_b_ovr = max(0, int(keep_black))
+        if reset_frames is not None:
+            self._fresh_reset_ovr = max(0, int(reset_frames))
         self._rebuild_all_luts()
 
     def set_voltages(self, vsh1=None, vsl=None, vcom=None, vgh=None):

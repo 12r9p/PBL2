@@ -1,9 +1,10 @@
-"""On-device interactive e-Paper Calibration, Live Tuning & Benchmark Lab.
+"""On-device interactive e-Paper Calibration, Live Tuning & Beginner Easy-Fix Lab.
 
-Built on top of epaper_ui so every voltage, speed preset, frame rate, border
-color, 2-stage Auto Polish mode, and 4-band hardware calibration (White, Black,
-VCOM, Polish 0/1/2, QR, Speed Bench, Ghost Stress) can be tested live and
-applied immediately from the device itself (physical buttons or PC keyboard).
+Provides both:
+  - Beginner-friendly symptom-based Easy Fix controls (Darker black, Whiter white,
+    Fix black ghosting, Fix white ghosting/blur, More refresh, Fix red tint)
+  - Full expert controls & 4-band hardware calibrations (Source V, VCOM, White,
+    Black, Polish 0/1/2) with live interactive selection & one-click Reset Default.
 """
 
 try:
@@ -11,7 +12,7 @@ try:
 except ImportError:
     import time
 
-from epaper_2in66_b import build_partial_lut
+from epaper_2in66_b import PARTIAL_PROFILES, SPEED_PRESETS, build_partial_lut
 from epaper_ui import (
     ActionItem,
     ButtonInput,
@@ -96,7 +97,7 @@ def _partial_band(display, lx, lw, lut):
 
 
 def _begin_calib_screen(display):
-    """Run ~3.8s equalize-black + deep-white wipe so prior screen ghosting is 100% gone."""
+    """Run ~4s white-first red-sinking wipe so prior screen ghosting is 100% gone."""
     display.wait_idle()
     display._content_epoch += 1
     t0 = time.ticks_ms()
@@ -154,6 +155,77 @@ def _pick_calibration_choice(display, inputs, labels, initial_idx=1, band_w=74, 
         time.sleep_ms(5)
 
 
+def run_source_v_calibration(display, inputs=None, source_v_item=None):
+    """4-band base Source Voltage (0x04 VSH1/VSL) calibration: 13V / 14V / 15V / 16V."""
+    _begin_calib_screen(display)
+    epd = display.epd
+    fb = display.canvas
+    prev_adapt = epd.adaptive_partial
+    prev_lut = epd.lut
+    band_w = 74
+    bands = [
+        ("13V", 0x37, 0x2A, "13.0V Mild"),
+        ("14V", 0x3C, 0x2E, "14.0V Soft"),
+        ("15V", 0x41, 0x32, "15.0V Std"),
+        ("16V", 0x46, 0x36, "16.0V Hi"),
+    ]
+    try:
+        epd.adaptive_partial = False
+        luts = [
+            build_partial_lut(
+                profile="snap", white_frames=21, black_frames=17, finish_black=5,
+                keep_black=1, keep_white=3, frame_rate_code=0x6,
+                vsh1=vsh1, vsl=vsl, vcom=epd.vcom,
+            )
+            for _, vsh1, vsl, _ in bands
+        ]
+        # Pass 1: lay down identical solid black blocks across all 4 voltage bands
+        for i, (name, vsh1, vsl, _) in enumerate(bands):
+            x0 = i * band_w
+            fb.fill_rect(x0, 0, band_w, LANDSCAPE_HEIGHT, COLOR_WHITE)
+            if i > 0:
+                fb.vline(x0, 0, LANDSCAPE_HEIGHT, COLOR_BLACK)
+            fb.text(name, x0 + 22, 6, COLOR_BLACK)
+            fb.hline(x0 + 4, 17, band_w - 8, COLOR_BLACK)
+            fb.fill_rect(x0 + 6, 24, band_w - 12, 30, COLOR_BLACK)
+            fb.fill_rect(x0 + 6, 62, band_w - 12, 24, COLOR_BLACK)
+            _partial_band(display, x0, band_w, luts[i])
+
+        time.sleep_ms(180)
+        # Pass 2: erase right half of top block & bottom block + draw crisp text & mini QR
+        for i, (name, vsh1, vsl, _) in enumerate(bands):
+            x0 = i * band_w
+            half = (band_w - 12) // 2
+            fb.fill_rect(x0 + 6 + half, 24, (band_w - 12) - half, 30, COLOR_WHITE)
+            fb.fill_rect(x0 + 6, 62, band_w - 12, 24, COLOR_WHITE)
+            fb.text("NEW 123", x0 + 8, 70, COLOR_BLACK)
+            _draw_mini_qr(fb, x0 + 22, 92, size=24)
+            ms = _partial_band(display, x0, band_w, luts[i])
+            print("Source V Calib {} (VSH1=0x{:02X}, VSL=0x{:02X}): {} ms".format(name, vsh1, vsl, ms))
+    finally:
+        epd.adaptive_partial = prev_adapt
+        epd.lut = prev_lut
+        epd._loaded_lut = None
+        epd._polish_stage = 0
+
+    init_i = 2
+    for i, (_, vsh1, _, _) in enumerate(bands):
+        if vsh1 == epd.vsh1:
+            init_i = i
+            break
+    chosen = _pick_calibration_choice(
+        display, inputs, [b[0] for b in bands], initial_idx=init_i, band_w=band_w, title="Source V Calib"
+    )
+    if chosen is not None:
+        name, vsh1, vsl, opt_label = bands[chosen]
+        display.set_voltages(vsh1=vsh1, vsl=vsl)
+        if source_v_item is not None:
+            source_v_item.value = opt_label
+        print("Applied Source V Calib {} -> VSH1=0x{:02X}, VSL=0x{:02X}".format(name, vsh1, vsl))
+        return True
+    return False
+
+
 def run_white_calibration(display, inputs=None):
     """4-band white-erase calibration (W0..W3); Enter directly applies chosen white pulse."""
     _begin_calib_screen(display)
@@ -192,7 +264,7 @@ def run_white_calibration(display, inputs=None):
             x0 = i * band_w
             lut = build_partial_lut(
                 profile="snap", white_frames=wf, black_frames=17, finish_black=5,
-                keep_black=2, keep_white=kw, frame_rate_code=0x6,
+                keep_black=1, keep_white=kw, frame_rate_code=0x6,
                 vsh1=epd.vsh1, vsl=epd.vsl, vcom=epd.vcom,
             )
             fb.fill_rect(x0 + 6, 24, band_w - 12, 34, COLOR_WHITE)
@@ -242,7 +314,7 @@ def run_black_calibration(display, inputs=None):
             x0 = i * band_w
             lut = build_partial_lut(
                 profile="snap", white_frames=wf, black_frames=bf, finish_black=fin,
-                keep_black=2, keep_white=3, frame_rate_code=0x6,
+                keep_black=1, keep_white=3, frame_rate_code=0x6,
                 vsh1=epd.vsh1, vsl=epd.vsl, vcom=epd.vcom,
             )
             fb.fill_rect(x0, 0, band_w, LANDSCAPE_HEIGHT, COLOR_WHITE)
@@ -297,7 +369,7 @@ def run_vcom_calibration(display, inputs=None, vcom_item=None):
         luts = [
             build_partial_lut(
                 profile="snap", white_frames=21, black_frames=17, finish_black=5,
-                keep_black=2, keep_white=3, frame_rate_code=0x6,
+                keep_black=1, keep_white=3, frame_rate_code=0x6,
                 vsh1=epd.vsh1, vsl=epd.vsl, vcom=vc,
             )
             for _, vc, _ in bands
@@ -441,7 +513,7 @@ def run_polish_comparison(display, inputs=None, polish_item=None):
 
 
 def run_ghost_stress(display):
-    """Flash dense alternating patterns then recover via ~3.8s clean wipe + fast draw."""
+    """Flash dense alternating patterns then recover to clean white + 2-stage polish."""
     _begin_calib_screen(display)
     fb = display.canvas
     for step in range(4):
@@ -453,7 +525,6 @@ def run_ghost_stress(display):
                     fb.fill_rect(x, y, 14, 14, fg)
         display.flush(_internal=True)
 
-    # Recover via fast partial (so user sees raw partial ghosting + Auto Polish recovery!)
     display.clear_canvas()
     fb.text("GHOSTING STRESS RESULT", 8, 10, COLOR_BLACK)
     fb.hline(6, 24, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
@@ -517,9 +588,10 @@ def run_speed_benchmark(display):
 
 
 def create_lab_menu(display, inputs=None, on_exit=None):
-    """Build the full 4-page e-Paper Config, Calibration & Benchmark Menu."""
+    """Build the full Easy-Fix + Expert Config + Calibration Lab Menu."""
     menu_ref = [None]
 
+    # Expert ChoiceItems (declared upfront so Easy Fix & Calibs stay synced with them)
     def on_speed(val):
         if val == "Quality":
             display.set_mode(MODE_QUALITY)
@@ -555,6 +627,119 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         display.set_theme(THEME_DARK if val == "Dark" else THEME_LIGHT)
         print("Theme ->", val)
 
+    speed_item = ChoiceItem("Speed", ["Turbo260", "Balanced", "Crisp", "Quality"], value="Turbo260", on_change=on_speed)
+    polish_item = ChoiceItem("Auto Polish", ["2-Stage", "1-Stage", "OFF"], value="2-Stage", on_change=on_polish)
+    vcom_item = ChoiceItem("VCOM 0x2C", list(VCOM_MAP.keys()), value="-0.90V(24)", on_change=on_vcom)
+    source_v_item = ChoiceItem("Source V", list(SOURCE_V_MAP.keys()), value="15.0V Std", on_change=on_source_v)
+    fr_item = ChoiceItem("Frame rate", list(FR_MAP.keys()), value="Auto", on_change=on_fr)
+    border_item = ChoiceItem("Border 3C", list(BORDER_MAP.keys()), value="Hi-Z", on_change=on_border)
+    theme_item = ChoiceItem("Theme", ["Light", "Dark"], value="Light", on_change=on_theme)
+
+    # Beginner-friendly Easy Fix ChoiceItems (compose cleanly over active base preset)
+    easy_dark_item = ChoiceItem("Darker black", ["Std", "+1 Dark", "+2 Deep"], value="Std")
+    easy_white_item = ChoiceItem("Whiter white", ["Std", "+1 Bright", "+2 Pure"], value="Std")
+    easy_blk_ghost_item = ChoiceItem("Fix blk ghost", ["Std", "Strong", "Max"], value="Std")
+    easy_wht_ghost_item = ChoiceItem("Fix wht ghost", ["Std", "Strong", "Max"], value="Std")
+    easy_refresh_item = ChoiceItem("More refresh", ["Manual", "Every 10", "Every 5", "Strong"], value="Manual")
+    easy_red_item = ChoiceItem("Fix red tint", ["Std", "Anti-Red", "Max"], value="Std")
+
+    def apply_easy_tune(_val=None):
+        base_preset = SPEED_PRESETS.get(display.epd.speed_preset, SPEED_PRESETS["turbo260"])
+        base_prof = PARTIAL_PROFILES.get(base_preset[0], PARTIAL_PROFILES["snap"])
+        reset_f = base_prof[2]
+        white_f = base_prof[3]
+        black_f = base_prof[4]
+        fin_b = base_prof[5]
+        keep_b = base_prof[6]
+        keep_w = base_prof[7]
+        p1_w, p1_b, p2_w, p2_b, p_fr = base_preset[1], base_preset[2], base_preset[3], base_preset[4], base_preset[5]
+        vcom_val = VCOM_MAP.get(vcom_item.value, 0x24)
+
+        # 1. Darker black (黒をもっと濃く)
+        db = easy_dark_item.index
+        black_f += db * 3
+        fin_b += db * 2
+        p1_b += db * 2
+
+        # 2. Whiter white (白をもっと白く)
+        ww = easy_white_item.index
+        if ww == 1:
+            vcom_val = min(vcom_val, 0x1E)
+        elif ww == 2:
+            vcom_val = min(vcom_val, 0x18)
+        keep_w += ww
+        p2_w += ww * 4
+
+        # 3. Fix black ghosting on white (黒残像対策)
+        bg = easy_blk_ghost_item.index
+        white_f += bg * 5
+        keep_w += bg
+        p1_w += bg * 4
+        p2_w += bg * 4
+        if bg > 0 and display.polish_passes < 2:
+            display.set_polish_passes(2)
+            polish_item.value = "2-Stage"
+
+        # 4. Fix white ghosting / pale text (白残像・文字ぼけ対策)
+        wg = easy_wht_ghost_item.index
+        fin_b += wg * 2
+        if wg > 0:
+            keep_b = min(3, keep_b + 1)
+        p1_b += wg * 2
+
+        # 5. Fix red tint (赤み対策)
+        rt = easy_red_item.index
+        if rt > 0:
+            reset_f += rt * 3
+            keep_b = 0
+            black_f = max(12, black_f - rt * 2)
+            fin_b = max(3, fin_b - rt)
+            p1_b = max(0, p1_b - rt * 3)
+
+        # 6. More refresh (画面リフレッシュ不足対策)
+        mr = easy_refresh_item.value
+        if mr == "Manual":
+            display.full_refresh_every = 0
+        elif mr == "Every 10":
+            display.full_refresh_every = 10
+        elif mr == "Every 5":
+            display.full_refresh_every = 5
+        elif mr == "Strong":
+            display.full_refresh_every = 8
+            white_f += 4
+            if display.polish_passes < 2:
+                display.set_polish_passes(2)
+                polish_item.value = "2-Stage"
+
+        display.epd.vcom = vcom_val
+        display.epd._p1_w, display.epd._p1_b = p1_w, p1_b
+        display.epd._p2_w, display.epd._p2_b = p2_w, p2_b
+        display.epd._polish_fr = p_fr
+        display.set_fresh_pulses(
+            white_frames=white_f,
+            black_frames=black_f,
+            finish_black=fin_b,
+            keep_white=keep_w,
+            keep_black=keep_b,
+            reset_frames=reset_f,
+        )
+        print(
+            "Easy Tune applied: w={} b={}+{} rst={} kb={} kw={} vcom=0x{:02X} p1={}/{} p2={}/{} every={}".format(
+                white_f, black_f, fin_b, reset_f, keep_b, keep_w, vcom_val,
+                p1_w, p1_b, p2_w, p2_b, display.full_refresh_every,
+            )
+        )
+
+    for easy_it in (
+        easy_dark_item,
+        easy_white_item,
+        easy_blk_ghost_item,
+        easy_wht_ghost_item,
+        easy_refresh_item,
+        easy_red_item,
+    ):
+        easy_it.on_change = apply_easy_tune
+
     def show_qr_preview():
         display.show_qr(
             "QR PREVIEW",
@@ -567,14 +752,6 @@ def create_lab_menu(display, inputs=None, on_exit=None):
             clean=True,
         )
 
-    speed_item = ChoiceItem("Speed", ["Turbo260", "Balanced", "Crisp", "Quality"], value="Turbo260", on_change=on_speed)
-    polish_item = ChoiceItem("Auto Polish", ["2-Stage", "1-Stage", "OFF"], value="2-Stage", on_change=on_polish)
-    vcom_item = ChoiceItem("VCOM 0x2C", list(VCOM_MAP.keys()), value="-0.90V(24)", on_change=on_vcom)
-    source_v_item = ChoiceItem("Source V", list(SOURCE_V_MAP.keys()), value="15.0V Std", on_change=on_source_v)
-    fr_item = ChoiceItem("Frame rate", list(FR_MAP.keys()), value="Auto", on_change=on_fr)
-    border_item = ChoiceItem("Border 3C", list(BORDER_MAP.keys()), value="Hi-Z", on_change=on_border)
-    theme_item = ChoiceItem("Theme", ["Light", "Dark"], value="Light", on_change=on_theme)
-
     def reset_all_defaults():
         display.reset_defaults()
         speed_item.value = "Turbo260"
@@ -584,6 +761,12 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         fr_item.value = "Auto"
         border_item.value = "Hi-Z"
         theme_item.value = "Light"
+        easy_dark_item.value = "Std"
+        easy_white_item.value = "Std"
+        easy_blk_ghost_item.value = "Std"
+        easy_wht_ghost_item.value = "Std"
+        easy_refresh_item.value = "Manual"
+        easy_red_item.value = "Std"
         print("All e-Paper settings reset to defaults!")
         if menu_ref[0] is not None:
             menu_ref[0].page = 0
@@ -596,28 +779,37 @@ def create_lab_menu(display, inputs=None, on_exit=None):
             menu_ref[0].show(clean=True)
 
     items = [
-        # Page 1: Live Speed & Voltage Tuning
+        # Page 1: Easy Fix (初心者向け・お悩み別クイック調整 1)
+        easy_dark_item,
+        easy_white_item,
+        easy_blk_ghost_item,
+        easy_wht_ghost_item,
+        # Page 2: Easy Fix (お悩み別クイック調整 2) & Reset
+        easy_refresh_item,
+        easy_red_item,
+        ActionItem("Fast Clean 4s", tag="[Run]", on_select=lambda: display.force_clean(fast=True)),
+        ActionItem("Reset Default", tag="[Rst]", on_select=reset_all_defaults),
+        # Page 3: Expert Speed & Voltage
         speed_item,
         polish_item,
         vcom_item,
         source_v_item,
-        # Page 2: Panel & Timing Options
+        # Page 4: Expert Panel & Base-Voltage Calibration
         fr_item,
         border_item,
         theme_item,
-        ActionItem("Fast Clean 4s", tag="[Run]", on_select=lambda: display.force_clean(fast=True)),
-        # Page 3: Interactive Hardware Calibration Screens (LEFT/RIGHT pick, Enter applies!)
+        ActionItem("Source V Cal", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_source_v_calibration(display, inputs, source_v_item))),
+        # Page 5: All Other Interactive Hardware Calibrations
         ActionItem("White Calib", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_white_calibration(display, inputs))),
         ActionItem("Black Calib", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_black_calibration(display, inputs))),
         ActionItem("VCOM Calib", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_vcom_calibration(display, inputs, vcom_item))),
         ActionItem("Polish 0/1/2", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_polish_comparison(display, inputs, polish_item))),
-        # Page 4: Real-World Preview & Benchmark
+        # Page 6: Preview, Benchmark & Full OTP Clear
         ActionItem("QR Preview", tag="[QR]", on_select=show_qr_preview),
         ActionItem("Speed Bench", tag="[Ms]", on_select=lambda: run_speed_benchmark(display)),
         ActionItem("Ghost Stress", tag="[Run]", on_select=lambda: run_ghost_stress(display)),
-        ActionItem("Reset Default", tag="[Rst]", on_select=reset_all_defaults),
-        # Page 5: Full OTP Clear & Sleep
         ActionItem("Full 20s Clear", tag="[OTP]", on_select=lambda: display.force_clean(fast=False)),
+        # Page 7: Exit
         ActionItem("Sleep & Exit", tag="[Quit]", on_select=on_exit),
     ]
     menu = Menu(display, items=items, title="e-Paper LAB")
@@ -657,7 +849,6 @@ def run_lab(display=None, inputs=None):
                     menu.handle_keys(keys)
                 else:
                     if any(k in ("UP", "DOWN", "LEFT", "CENTER") for k in keys):
-                        # Major screen transition back to Menu -> ~3.8s spotless reset!
                         menu.show(clean=True)
             display.tick()
             time.sleep_ms(2)
