@@ -567,8 +567,28 @@ def create_lab_menu(display, inputs=None, on_exit=None):
             clean=True,
         )
 
+    speed_item = ChoiceItem("Speed", ["Turbo260", "Balanced", "Crisp", "Quality"], value="Turbo260", on_change=on_speed)
     polish_item = ChoiceItem("Auto Polish", ["2-Stage", "1-Stage", "OFF"], value="2-Stage", on_change=on_polish)
     vcom_item = ChoiceItem("VCOM 0x2C", list(VCOM_MAP.keys()), value="-0.90V(24)", on_change=on_vcom)
+    source_v_item = ChoiceItem("Source V", list(SOURCE_V_MAP.keys()), value="15.0V Std", on_change=on_source_v)
+    fr_item = ChoiceItem("Frame rate", list(FR_MAP.keys()), value="Auto", on_change=on_fr)
+    border_item = ChoiceItem("Border 3C", list(BORDER_MAP.keys()), value="Hi-Z", on_change=on_border)
+    theme_item = ChoiceItem("Theme", ["Light", "Dark"], value="Light", on_change=on_theme)
+
+    def reset_all_defaults():
+        display.reset_defaults()
+        speed_item.value = "Turbo260"
+        polish_item.value = "2-Stage"
+        vcom_item.value = "-0.90V(24)"
+        source_v_item.value = "15.0V Std"
+        fr_item.value = "Auto"
+        border_item.value = "Hi-Z"
+        theme_item.value = "Light"
+        print("All e-Paper settings reset to defaults!")
+        if menu_ref[0] is not None:
+            menu_ref[0].page = 0
+            menu_ref[0].row_in_page = 0
+            menu_ref[0].show(clean=True)
 
     def _run_interactive_calib(fn):
         fn()
@@ -577,14 +597,14 @@ def create_lab_menu(display, inputs=None, on_exit=None):
 
     items = [
         # Page 1: Live Speed & Voltage Tuning
-        ChoiceItem("Speed", ["Turbo260", "Balanced", "Crisp", "Quality"], value="Turbo260", on_change=on_speed),
+        speed_item,
         polish_item,
         vcom_item,
-        ChoiceItem("Source V", list(SOURCE_V_MAP.keys()), value="15.0V Std", on_change=on_source_v),
+        source_v_item,
         # Page 2: Panel & Timing Options
-        ChoiceItem("Frame rate", list(FR_MAP.keys()), value="Auto", on_change=on_fr),
-        ChoiceItem("Border 3C", list(BORDER_MAP.keys()), value="Hi-Z", on_change=on_border),
-        ChoiceItem("Theme", ["Light", "Dark"], value="Light", on_change=on_theme),
+        fr_item,
+        border_item,
+        theme_item,
         ActionItem("Fast Clean 4s", tag="[Run]", on_select=lambda: display.force_clean(fast=True)),
         # Page 3: Interactive Hardware Calibration Screens (LEFT/RIGHT pick, Enter applies!)
         ActionItem("White Calib", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_white_calibration(display, inputs))),
@@ -595,6 +615,9 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         ActionItem("QR Preview", tag="[QR]", on_select=show_qr_preview),
         ActionItem("Speed Bench", tag="[Ms]", on_select=lambda: run_speed_benchmark(display)),
         ActionItem("Ghost Stress", tag="[Run]", on_select=lambda: run_ghost_stress(display)),
+        ActionItem("Reset Default", tag="[Rst]", on_select=reset_all_defaults),
+        # Page 5: Full OTP Clear & Sleep
+        ActionItem("Full 20s Clear", tag="[OTP]", on_select=lambda: display.force_clean(fast=False)),
         ActionItem("Sleep & Exit", tag="[Quit]", on_select=on_exit),
     ]
     menu = Menu(display, items=items, title="e-Paper LAB")

@@ -290,6 +290,15 @@ class Display:
         self.wait_idle()
         self.epd.set_border(mode)
 
+    def reset_defaults(self):
+        """Restore default mode, theme, speed preset, voltages, border, and 2-stage polish."""
+        self.wait_idle()
+        self.mode = MODE_FAST
+        self.theme = THEME_LIGHT
+        self.polish_passes = 2
+        self.auto_polish = True
+        self.epd.reset_defaults()
+
     def clear_canvas(self):
         """Fill both black and red landscape canvases with white (blank)."""
         self.canvas.fill(COLOR_WHITE)

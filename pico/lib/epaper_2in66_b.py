@@ -82,8 +82,8 @@ PARTIAL_PROFILES = {
     "clean":  (5, 2, 10, 42, 22, 7, 2, 4, 0x6, 0x4),  # crisp black & bright white (~1.15s)
     "fast":   (4, 2,  8, 34, 20, 6, 2, 4, 0x6, 0x4),  # strong erase for baked pixels (~0.85s)
     "turbo":  (4, 1,  6, 28, 18, 6, 2, 3, 0x6, 0x4),  # balanced sub-second (~0.68s)
-    "fresh":  (3, 1,  3, 26, 22, 7, 2, 4, 0x7, 0x5),  # balanced partial (~0.40s, zero red + pairs with polish)
-    "snap":   (2, 1,  4, 21, 17, 5, 2, 3, 0x7, 0x6),  # fast ~0.33s active UI (shake+reset prevent red tint!)
+    "fresh":  (3, 1,  3, 26, 22, 7, 1, 4, 0x7, 0x5),  # balanced partial (~0.40s, keep_black=1 prevents red creep)
+    "snap":   (2, 1,  5, 21, 17, 5, 1, 3, 0x7, 0x6),  # fast ~0.34s active UI (reset=5 & keep_black=1 prevent red!)
     "hyper":  (3, 1,  4, 24, 15, 5, 2, 3, 0x7, 0x5),  # ~0.38s light partial
     "ultra":  (2, 1,  2, 20, 14, 4, 2, 2, 0x7, 0x6),  # ~0.30s extreme-speed UI
     "deep":   (6, 2, 14, 56, 24, 8, 3, 5, 0x6, 0x4),  # strongest erase (~1.5s)
@@ -587,6 +587,17 @@ class EPD_2in66_B:
         if self._analog_warm and self._pending_partial is None:
             self.send_command(0x3C)
             self.send_data(self.border_code)
+
+    def reset_defaults(self):
+        """Restore factory-tuned speed preset, voltages, border, and 2-stage polish."""
+        self.vgh = 0x17
+        self.vsh1 = 0x41
+        self.vsh2 = 0xB0
+        self.vsl = 0x32
+        self.vcom = 0x24
+        self.polish_max_passes = 2
+        self.set_border("hiz")
+        self.apply_speed_preset("turbo260")
 
     def set_partial_waveform(self, swap_polarity=False, profile="clean",
                              shake_frames=None, shake_pairs=None,
@@ -1169,12 +1180,14 @@ class EPD_2in66_B:
             self._unpolished_mask[i] = 0
 
     def fast_white_wipe(self):
-        """Short ~3.8s B/W full-screen equalize + deep white reset (zero baked black).
+        """Short ~4.0s white-first red-sinking wipe (zero baked black, prevents red creep).
 
-        Replaces the 20s 3-color OTP Clear during big B/W screen transitions:
-          1) Uniform black flash (~0.6s) equalizes pixel charge history
-          2) Deep shake + white erase (~1.4s) clears all black/red to white
-          3) Relaxed second white settle (~0.9s) + final white scrub (~0.4s)
+        Order matters for 3-color BWR panels:
+          1) Deep shake + white erase FIRST (~1.4s) sinks existing black & lurking red
+             so previously-black pixels NEVER get double-stacked with +15V!
+          2) Brief black equalize (~0.32s, safely below red threshold) evens pixel history
+          3) Deep shake + white erase (~1.4s) clears all black/red back down
+          4) Short relax + final white red-sink settle (~0.8s)
         Falls back to full 20s Clear(0xff, 0xff) only if red ink is on screen.
         """
         if self._pending_partial is not None:
@@ -1187,63 +1200,53 @@ class EPD_2in66_B:
         all_black = bytes([0x00]) * frame_bytes
         all_white = bytes([0xFF]) * frame_bytes
 
-        # Ensure partial controller is active & warm
-        prev_lut = self._loaded_lut
-        eq_lut = build_polish_lut(
-            swap_polarity=self.partial_swap_polarity,
-            white_frames=0,
-            black_frames=28,
-            frame_rate_code=0x4,  # ~55Hz -> ~550ms uniform black equalize
-            vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
-        )
         deep_lut = build_partial_lut(
             swap_polarity=self.partial_swap_polarity,
             profile="deep",
             vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
         )
-        settle_lut = build_polish_lut(
+        eq_lut = build_polish_lut(
             swap_polarity=self.partial_swap_polarity,
-            white_frames=46,
-            black_frames=0,
-            frame_rate_code=0x4,  # ~55Hz -> ~870ms relaxed white settle
+            white_frames=0,
+            black_frames=16,
+            frame_rate_code=0x4,  # ~55Hz -> ~320ms brief black equalize (below red threshold!)
             vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
         )
-        scrub_lut = build_polish_lut(
+        settle_lut = build_polish_lut(
             swap_polarity=self.partial_swap_polarity,
-            white_frames=26,
+            white_frames=42,
             black_frames=0,
-            frame_rate_code=0x5,  # ~82Hz -> ~340ms final white lock
+            frame_rate_code=0x4,  # ~55Hz -> ~800ms deep white red-sink settle
             vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
         )
 
         if not self.partial_mode or not (self.keep_analog_in_partial and self._analog_warm):
-            self._prepare_partial_controller(lut=eq_lut)
+            self._prepare_partial_controller(lut=deep_lut)
             self.partial_mode = True
         else:
-            self.set_lut(eq_lut)
-            self._loaded_lut = eq_lut
+            self.set_lut(deep_lut)
+            self._loaded_lut = deep_lut
 
-        # Stage 1: Uniform black flash (0x26=0xFF, 0x24=0x00 -> every pixel hits LUT2 +15V)
+        # Stage 1: WHITE FIRST! Sink existing black & any lurking red pigment down to bottom
+        self._write_plane(0x26, all_black, 0, 0, self.width, self.height, invert=False)
+        self._write_plane(0x24, all_white, 0, 0, self.width, self.height, invert=False)
+        self.TurnOnDisplay(_UPDATE_PARTIAL_KEEP_ANALOG)
+
+        # Stage 2: Brief uniform black flash to equalize pixel electrical history
+        self.set_lut(eq_lut)
         self._write_plane(0x26, all_white, 0, 0, self.width, self.height, invert=False)
         self._write_plane(0x24, all_black, 0, 0, self.width, self.height, invert=False)
         self.TurnOnDisplay(_UPDATE_PARTIAL_KEEP_ANALOG)
 
-        # Stage 2: Deep white erase with high-freq shake (0x26=0x00, 0x24=0xFF -> LUT1 -15V)
+        # Stage 3: Deep white erase with high-freq shake
         self.set_lut(deep_lut)
         self._write_plane(0x26, all_black, 0, 0, self.width, self.height, invert=False)
         self._write_plane(0x24, all_white, 0, 0, self.width, self.height, invert=False)
         self.TurnOnDisplay(_UPDATE_PARTIAL_KEEP_ANALOG)
 
-        # Stage 3: Short relaxation + strong white settle
+        # Stage 4: Short relaxation + final red-sinking white lock
         utime.sleep_ms(120)
         self.set_lut(settle_lut)
-        self._write_plane(0x26, all_black, 0, 0, self.width, self.height, invert=False)
-        self._write_plane(0x24, all_white, 0, 0, self.width, self.height, invert=False)
-        self.TurnOnDisplay(_UPDATE_PARTIAL_KEEP_ANALOG)
-
-        # Stage 4: Final white lock
-        utime.sleep_ms(80)
-        self.set_lut(scrub_lut)
         self._write_plane(0x26, all_black, 0, 0, self.width, self.height, invert=False)
         self._write_plane(0x24, all_white, 0, 0, self.width, self.height, invert=False)
         self.TurnOnDisplay(_UPDATE_PARTIAL_KEEP_ANALOG if self.keep_analog_in_partial else _UPDATE_PARTIAL_MODE2)
@@ -1264,7 +1267,6 @@ class EPD_2in66_B:
         self._polish_stage = 0
         self.partial_update_count = 0
         self.last_partial_kind = "WIPE"
-        _ = prev_lut
 
     def Clear(self, colorblack, colorred):
         if self._pending_partial is not None:
