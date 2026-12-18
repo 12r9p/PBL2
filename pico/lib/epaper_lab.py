@@ -116,11 +116,11 @@ ACCENT_MAP = {
 }
 
 QUICK_STATUS_PRESETS = (
-    ("在室中", "ただいま在室しています。御用の方はどうぞお入りください。", "white", "[白枠]"),
-    ("授業中", "現在授業中です。終了後に職員室へ戻ります。", "black", "[黒枠]"),
-    ("会議中", "ただいま会議中です。急用の方はメモを残してください。", "black", "[黒枠]"),
-    ("すぐ戻ります", "席を外していますが、まもなく戻ります。", "white", "[白枠]"),
-    ("帰宅済み", "本日の業務は終了しました。また明日お願いします。", "red", "[赤枠]"),
+    ("在室中", "white", "[白枠]"),
+    ("授業中", "black", "[黒枠]"),
+    ("会議中", "black", "[黒枠]"),
+    ("すぐ戻ります", "white", "[白枠]"),
+    ("帰宅済み", "red", "[赤枠]"),
 )
 
 POLISH_STEPS = (0, 1, 2, 3, 4, 5)
@@ -681,7 +681,7 @@ def run_ghost_stress(display):
             "自動仕上げで残像が消えます",
             "VCOM=0x{:02X}  VSH1=0x{:02X}".format(display.epd.vcom, display.epd.vsh1),
         ],
-        footer="左/決定: メニューに戻る",
+        footer="◀/決定: メニューに戻る",
     )
 
 
@@ -736,7 +736,7 @@ def run_speed_benchmark(display):
         "VCOM:0x{:02X} VSH1:0x{:02X}".format(epd.vcom, epd.vsh1),
     ]
     print("Speed Bench:", " | ".join(lines))
-    display.show_text("描画速度ベンチマーク", lines, footer="左/決定: メニューに戻る")
+    display.show_text("描画速度ベンチマーク", lines, footer="◀/決定: メニューに戻る")
 
 
 def run_before_after_demo(display, inputs=None):
@@ -786,7 +786,7 @@ def run_before_after_demo(display, inputs=None):
             info = "前回({}): {}  比:{:.0f}倍速".format(mode_name, _fmt_sec(last_ms), ratio)
             bar_w = max(6, min(276, int(276 * min(last_ms, 20000) / 20000)))
         else:
-            info = "上下で操作して速度差を体感!"
+            info = "▲▼で操作して速度差を体感!"
             bar_w = 0
         draw_text(fb, info, 8, 98, COLOR_BLACK)
         fb.rect(8, 115, 280, 12, COLOR_BLACK)
@@ -796,7 +796,7 @@ def run_before_after_demo(display, inputs=None):
         # Footer
         fb.hline(6, 132, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
         fb.fill_rect(0, 134, LANDSCAPE_WIDTH, 18, COLOR_WHITE)
-        draw_text(fb, "上下:操作 右/決定:切替 左:戻", 8, 137, COLOR_BLACK)
+        draw_text(fb, "▲▼操作 ▶/決定:切替 ◀戻る", 8, 137, COLOR_BLACK)
 
     draw_screen(full_frame=True)
     display.flush(_internal=True)
@@ -971,7 +971,7 @@ def run_snake_game(display, inputs=None):
             _draw_round_rect(fb, bx, by, bw, bh)
             draw_text(fb, "ゲームオーバー", bx + 36, by + 8, COLOR_BLACK)
             draw_text(fb, "得点: {}  最高: {}".format(score, best), bx + 20, by + 26, COLOR_BLACK)
-            draw_text(fb, "決定:再戦 左:戻る", bx + 16, by + 44, COLOR_BLACK)
+            draw_text(fb, "決定:再戦 ◀戻る", bx + 20, by + 44, COLOR_BLACK)
             display.flush(rect=(bx, by, bw, bh), _internal=True)
 
             if inputs is None:
@@ -1018,7 +1018,7 @@ def show_system_info_screen(display, cfg, extra_lines=None, boot_ms=0):
         lines.append("VCOM:0x{:02X} VSH1:0x{:02X} 待機:{}".format(
             display.epd.vcom, display.epd.vsh1, "ON" if display.keep_analog else "OFF"
         ))
-    display.show_text("システム情報", lines[:5], footer="左/決定: メニューに戻る", clean=True)
+    display.show_text("システム情報", lines[:5], footer="◀/決定: メニューに戻る", clean=True)
 
 
 def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_path=SETTINGS_PATH):
@@ -1040,11 +1040,11 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         polish_item.index = max(0, min(5, display.polish_passes))
         act_ms, pol_n, pol_ms = display.estimate_timing_ms()
         if display.mode == MODE_QUALITY:
-            footer = "20.0s (3色) 左:戻"
+            footer = "20.0s (3色) ◀戻る"
         elif pol_n > 0:
-            footer = "{} +仕上{}:{} 左:戻".format(_fmt_sec(act_ms), pol_n, _fmt_sec(pol_ms))
+            footer = "{} +仕上{}:{} ◀戻る".format(_fmt_sec(act_ms), pol_n, _fmt_sec(pol_ms))
         else:
-            footer = "{} (仕上OFF) 左:戻".format(_fmt_sec(act_ms))
+            footer = "{} (仕上OFF) ◀戻る".format(_fmt_sec(act_ms))
         for m in timing_menus:
             m.footer = footer
         print("[Timing] active={}ms ({}) | polish={}x ({}ms / {})".format(
@@ -1136,7 +1136,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
                 ),
                 "速度:{} 仕上げ:{}回".format(cfg["speed_preset"], cfg["polish_passes"]),
             ],
-            footer="左/決定: メニューに戻る",
+            footer="◀/決定: メニューに戻る",
             clean=False,
         )
 
@@ -1406,7 +1406,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
             display.show_text(
                 "最新メッセージ取得",
                 ["デモモード（Wi-Fi未接続）", "本番は main.py で同期します"],
-                footer="左/決定: メニューに戻る",
+                footer="◀/決定: メニューに戻る",
             )
 
     def on_back_home():
@@ -1429,7 +1429,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
                     "スマホでQR読取",
                     "速度 " + _fmt_sec(act_ms),
                     "仕上げ:{}回".format(pol_n),
-                    "左: 戻る",
+                    "◀戻る",
                 ],
                 clean=True,
             )
@@ -1492,34 +1492,34 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         if inputs is not None and nav_ref[0] is not None:
             nav_ref[0].reshow(clean=True)
 
-    def _apply_quick_status(loc, msg, border_mode):
+    def _apply_quick_status(loc, border_mode):
         if nav_ref[0] is not None:
             nav_ref[0].close()
         if cb.get("on_quick_status"):
-            cb["on_quick_status"](loc, msg, border_mode)
+            cb["on_quick_status"](loc, border_mode)
         else:
-            display.show_teacher_board(loc, msg, clean=False)
+            display.show_teacher_board(loc, "", clean=False)
             if border_mode and border_mode != "hiz":
                 display.set_border(border_mode)
 
-    # --- Level 2 (from Root): ワンタッチ在室クイック切替 ---
+    # --- Level 2 (from Root): ワンタッチ在室クイック切替（現在地のみ変更・本文はWeb専用） ---
     quick_status_menu = Menu(
         display,
-        title="< 在室クイック切替",
+        title="◀ 在室クイック切替",
         items=[
             ActionItem(
                 loc,
                 tag=tag,
-                on_select=(lambda l=loc, m=msg, b=bdr: _apply_quick_status(l, m, b)),
+                on_select=(lambda l=loc, b=bdr: _apply_quick_status(l, b)),
             )
-            for loc, msg, bdr, tag in QUICK_STATUS_PRESETS
+            for loc, bdr, tag in QUICK_STATUS_PRESETS
         ],
     )
 
     # --- Level 3A: 画面・かんたん調整 ---
     display_menu = Menu(
         display,
-        title="< 設定 > 画面",
+        title="◀ 設定 ▶ 画面",
         items=[
             easy_dark_item,
             easy_white_item,
@@ -1536,7 +1536,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
     # --- Level 3B: 本体・通信設定 ---
     hw_menu = Menu(
         display,
-        title="< 設定 > 本体・通信",
+        title="◀ 設定 ▶ 本体・通信",
         items=[
             led_item,
             alert_border_item,
@@ -1552,7 +1552,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
     # --- Level 3C: 詳細・キャリブ ---
     expert_menu = Menu(
         display,
-        title="< 設定 > 詳細",
+        title="◀ 設定 ▶ 詳細",
         items=[
             speed_item,
             polish_item,
@@ -1582,12 +1582,12 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
     ]
     if cb.get("on_exit") is not None:
         system_items.append(ActionItem("スリープ終了", tag="[終了]", on_select=cb["on_exit"]))
-    system_menu = Menu(display, title="< 設定 > システム", items=system_items)
+    system_menu = Menu(display, title="◀ 設定 ▶ システム", items=system_items)
 
     # --- Level 2: 設定ハブ ---
     settings_menu = Menu(
         display,
-        title="< 設定",
+        title="◀ 設定",
         items=[
             SubmenuItem("画面・かんたん調整", target=display_menu),
             SubmenuItem("本体・通信設定", target=hw_menu),
@@ -1683,9 +1683,10 @@ def run_lab(display=None, inputs=None):
             display.set_border("red")
             state["alert_active"] = True
 
-    def demo_quick_status(loc, msg, border_mode):
+    def demo_quick_status(loc, border_mode):
         state["screen"] = "home"
-        demo_msgs[state["msg_idx"]] = (loc, msg)
+        _, existing_msg = demo_msgs[state["msg_idx"]]
+        demo_msgs[state["msg_idx"]] = (loc, existing_msg)
         render_home(clean=False, force_full=False)
         if border_mode and border_mode != "hiz":
             display.set_border(border_mode)

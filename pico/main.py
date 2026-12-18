@@ -373,7 +373,7 @@ def main():
             print("Worker request failed:", exc)
             nav.close()
             state["screen"] = "overlay"
-            display.show_text("通信エラー", [str(exc)[:34]], footer="左/決定: 戻る")
+            display.show_text("通信エラー", [str(exc)[:34]], footer="◀/決定: 戻る")
 
     def get_system_info():
         wlan = state["wlan"]
@@ -394,7 +394,7 @@ def main():
         nav.close()
         if not is_wifi_connected(state["wlan"]):
             state["screen"] = "overlay"
-            display.show_text("QR再ペアリング", ["Wi-Fiに接続されていません"], footer="左/決定: 戻る")
+            display.show_text("QR再ペアリング", ["Wi-Fiに接続されていません"], footer="◀/決定: 戻る")
             return
         try:
             remove_device_token()
@@ -405,13 +405,13 @@ def main():
         except Exception as exc:
             print("Re-pair failed:", exc)
             state["screen"] = "overlay"
-            display.show_text("再ペアリング失敗", [str(exc)[:34]], footer="左/決定: 戻る")
+            display.show_text("再ペアリング失敗", [str(exc)[:34]], footer="◀/決定: 戻る")
 
-    def apply_quick_status(loc, msg, border_mode):
+    def apply_quick_status(loc, border_mode):
+        # Update location only; message body is authored exclusively from Web!
         state["last_msg"]["black"] = None
         state["last_msg"]["red"] = None
         state["last_msg"]["location"] = loc
-        state["last_msg"]["text"] = msg
         state["last_msg"]["updated_at"] = ""
         show_home(clean=False, force_full=False)
         if border_mode and border_mode != "hiz":
@@ -537,7 +537,7 @@ def main():
                         except Exception as exc:
                             print("Worker request failed:", exc)
                             state["screen"] = "overlay"
-                            display.show_text("通信エラー", [str(exc)[:34]], footer="左/決定: 戻る")
+                            display.show_text("通信エラー", [str(exc)[:34]], footer="◀/決定: 戻る")
                     else:
                         state["screen"] = "menu"
                         nav.open(clean=False, reset_cursor=True)

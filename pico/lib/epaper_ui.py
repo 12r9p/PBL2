@@ -972,12 +972,13 @@ class Display:
         for dx in range(6, self.width - 6, 3):
             fb.pixel(dx, 67, COLOR_BLACK)
 
-        # Message section (no redundant label or footer instructions)
-        msg_str = str(message or "").strip() or "メッセージ未登録"
-        max_lines = 3 if footer else 4
-        wrapped = wrap_text(msg_str, self.width - 16, max_lines=max_lines)
-        for idx, line in enumerate(wrapped):
-            draw_text(fb, line, 8, 74 + idx * 19, COLOR_BLACK)
+        # Message section (Web-authored text only; leave blank if empty)
+        msg_str = str(message or "").strip()
+        if msg_str:
+            max_lines = 3 if footer else 4
+            wrapped = wrap_text(msg_str, self.width - 16, max_lines=max_lines)
+            for idx, line in enumerate(wrapped):
+                draw_text(fb, line, 8, 74 + idx * 19, COLOR_BLACK)
 
         if footer:
             fb.hline(6, 132, self.width - 12, COLOR_BLACK)
@@ -1511,9 +1512,9 @@ class Menu:
         if self.footer is not None:
             hint = str(self.footer)
         elif self.on_back is not None:
-            hint = "上下:選択 右:開く 左:戻る"
+            hint = "▲▼選択 ▶開く ◀戻る"
         else:
-            hint = "上下:選択 右/決定:開く"
+            hint = "▲▼選択 ▶/決定:開く"
         draw_text(fb, clip_text(hint, LANDSCAPE_WIDTH - 16), 8, 137, COLOR_BLACK)
 
     def _draw_popup_row(self, opt_idx):
@@ -1558,7 +1559,7 @@ class Menu:
             self._draw_popup_row(idx)
 
         self._draw_dotted_hline(px + 6, py + ph - 17, pw - 12)
-        draw_text(fb, clip_text("決定:OK 左:戻", pw - 14), px + 8, py + ph - 15, COLOR_BLACK)
+        draw_text(fb, clip_text("決定:OK ◀戻る", pw - 14), px + 8, py + ph - 15, COLOR_BLACK)
 
     def _render_canvas(self):
         self.display.clear_canvas()
