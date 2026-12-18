@@ -179,6 +179,8 @@ class Display:
         full_refresh_every=15,
         keep_analog=True,
         idle_power_off_ms=3000,
+        auto_polish=True,
+        polish_delay_ms=550,
         baked_profile="fast",
         fresh_profile="fresh",
         vcom=0x24,
@@ -191,6 +193,8 @@ class Display:
         self.full_refresh_every = max(0, int(full_refresh_every))
         self.keep_analog = bool(keep_analog)
         self.idle_power_off_ms = max(500, int(idle_power_off_ms))
+        self.auto_polish = bool(auto_polish)
+        self.polish_delay_ms = max(50, int(polish_delay_ms))
 
         if epd is None:
             self.epd = EPD_2in66_B(
@@ -369,8 +373,17 @@ class Display:
         self._render_dirty = True
         self._last_activity_ms = time.ticks_ms()
 
+    def polish(self):
+        """Immediately run a flash-free polish pass over newly changed pixels."""
+        self.wait_idle()
+        if self.mode == MODE_FAST and self.epd.needs_polish():
+            ok = self.epd.polish()
+            self._last_activity_ms = time.ticks_ms()
+            return ok
+        return False
+
     def tick(self):
-        """Service non-blocking partial refreshes and idle analog power-down.
+        """Service non-blocking partial refreshes, idle polish, and analog power-down.
 
         Call this periodically from the main loop (e.g. every 5-20 ms).
         """
@@ -380,7 +393,7 @@ class Display:
                 self._pending_render_fn()
             self._render_dirty = False
 
-        # 2. Commit a completed in-flight partial refresh once BUSY drops
+        # 2. Commit a completed in-flight partial/polish refresh once BUSY drops
         if self.epd._pending_partial is not None and not self.epd.is_busy():
             self.epd.finish_partial(wait=False)
             self._last_activity_ms = time.ticks_ms()
@@ -392,7 +405,20 @@ class Display:
             self.flush(rect=rect, async_update=True, _internal=True)
             return
 
-        # 4. Safely power down analog rails after burst inactivity
+        # 4. Quietly polish newly changed pixels once the user pauses (~0.24s, flash-free)
+        if (
+            self.auto_polish
+            and self.mode == MODE_FAST
+            and self.epd.needs_polish()
+            and self.epd._pending_partial is None
+            and not self.epd.is_busy()
+            and time.ticks_diff(time.ticks_ms(), self._last_activity_ms) >= self.polish_delay_ms
+        ):
+            self.epd.start_polish()
+            self._last_activity_ms = time.ticks_ms()
+            return
+
+        # 5. Safely power down analog rails after burst inactivity
         if (
             self.keep_analog
             and self.epd._pending_partial is None
@@ -402,8 +428,10 @@ class Display:
             self.epd.power_off_analog()
 
     def sleep(self):
-        """Flush pending work, power down analog rails, and enter deep sleep."""
+        """Flush pending work, run final polish if needed, and enter deep sleep."""
         self.wait_idle()
+        if self.auto_polish and self.mode == MODE_FAST and self.epd.needs_polish():
+            self.epd.polish()
         self.epd.sleep()
 
     # -----------------------------------------------------------------------
