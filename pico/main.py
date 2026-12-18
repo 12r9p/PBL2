@@ -179,9 +179,9 @@ def refresh_pairing(token):
 
 def draw_pairing(display, claim_url, status="スマホでQRを読取"):
     display.show_qr(
-        "PAIR DEVICE",
+        "端末ペアリング",
         claim_url,
-        [status, "One-time code: 10 min", "CENTER: refresh code"],
+        [status, "有効期限: 10分", "決定: QRを再発行"],
         clean=True,
     )
 
@@ -206,7 +206,7 @@ def poll_display_message(display, token, last_updated_at, cache=None):
     if black_bitmap and red_bitmap:
         display.show_bitmap(black_bitmap, red_bitmap, clean=True)
     else:
-        display.show_text("Worker message", [str(text)[:35], "Message received"], clean=True)
+        display.show_text("新着メッセージ", [str(text)[:22], "メッセージを受信しました"], clean=True)
     try:
         https_json("POST", "/api/device/message/ack", {"updated_at": updated_at}, token=token)
     except Exception as exc:
@@ -220,7 +220,7 @@ def main():
     display = Display(mode=MODE_FAST)
     inputs = ButtonInput()
 
-    display.show_text("Pico e-Paper", ["Landscape mode", "Connecting Wi-Fi..."])
+    display.show_text("教員メッセージボード", ["起動中...", "Wi-Fiに接続しています..."])
     wifi_ok = connect_wifi()
     print("Wi-Fi connected:", wifi_ok)
 
@@ -252,12 +252,12 @@ def main():
         if msg["black"] and msg["red"]:
             display.show_bitmap(msg["black"], msg["red"], clean=clean)
         elif msg["text"]:
-            display.show_text("Worker message", [msg["text"][:35], "CTR:Sync  Arrows:Menu"], clean=clean)
+            display.show_text("教員メッセージ", [msg["text"][:22], "決定:更新  矢印:メニュー"], clean=clean)
         else:
             display.show_text(
-                "DEVICE CONNECTED",
-                ["Open pbl.s-t.work", "CTR: get message", "Arrows: open menu"],
-                footer="L/R/U/D: Menu",
+                "端末接続済み",
+                ["pbl.s-t.work から", "現在地・伝言を登録できます", "決定: 最新を取得"],
+                footer="矢印キー: メニューを開く",
                 clean=clean,
             )
 
@@ -281,7 +281,7 @@ def main():
             print("Worker request failed:", exc)
             nav.close()
             state["screen"] = "overlay"
-            display.show_text("Worker error", [str(exc)[:34]], footer="LEFT/CTR: Back")
+            display.show_text("通信エラー", [str(exc)[:34]], footer="左/決定: 戻る")
 
     def get_system_info():
         wlan = network.WLAN(network.STA_IF)
@@ -290,9 +290,9 @@ def main():
             rssi = wlan.status("rssi")
             return [
                 "Wi-Fi: {} ({}dBm)".format(ip, rssi),
-                "Paired: {}".format("YES" if state["paired"] else "NO"),
+                "登録状態: {}".format("ペアリング済み" if state["paired"] else "未登録"),
             ]
-        return ["Wi-Fi: Disconnected", "Paired: {}".format("YES" if state["paired"] else "NO")]
+        return ["Wi-Fi: 未接続", "登録状態: {}".format("ペアリング済み" if state["paired"] else "未登録")]
 
     def show_status():
         ui_state["show_info"]()
@@ -302,18 +302,18 @@ def main():
         nav.close()
         if not wifi_ok:
             state["screen"] = "overlay"
-            display.show_text("Re-pair QR", ["Wi-Fi not connected"], footer="LEFT/CTR: Back")
+            display.show_text("QR再ペアリング", ["Wi-Fiに接続されていません"], footer="左/決定: 戻る")
             return
         try:
             remove_device_token()
             state["token"], state["claim_url"] = request_pairing()
             state["paired"] = False
             state["screen"] = "home"
-            draw_pairing(display, state["claim_url"], "New pairing QR")
+            draw_pairing(display, state["claim_url"], "新しいQRを発行")
         except Exception as exc:
             print("Re-pair failed:", exc)
             state["screen"] = "overlay"
-            display.show_text("Re-pair failed", [str(exc)[:34]], footer="LEFT/CTR: Back")
+            display.show_text("再ペアリング失敗", [str(exc)[:34]], footer="左/決定: 戻る")
 
     nav, ui_state = create_product_ui(
         display,
@@ -329,7 +329,7 @@ def main():
     )
 
     if not wifi_ok:
-        display.show_text("Wi-Fi setup", ["Set SSID/PASS in pico/.env", "Then run copy_to_pico.py"])
+        display.show_text("Wi-Fi設定が必要です", ["pico/.env にSSIDとパスワードを設定", "copy_to_pico.py を実行してください"])
     else:
         try:
             ntptime.settime()
@@ -349,7 +349,7 @@ def main():
         except Exception as exc:
             print("Worker setup failed:", exc)
             state["token"] = load_device_token()
-            display.show_text("Worker unavailable", [str(exc)[:34], "Check Wi-Fi / ca.pem"])
+            display.show_text("サーバー接続エラー", [str(exc)[:34], "Wi-Fi / ca.pem を確認してください"])
 
     last_send = time.ticks_ms()
     last_pair_check = time.ticks_ms()

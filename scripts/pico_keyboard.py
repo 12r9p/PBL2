@@ -78,7 +78,7 @@ def find_pico_port() -> str | None:
 def deploy_demo_files(no_copy_libs: bool) -> None:
     mpremote_cmd, env = find_mpremote()
     if not no_copy_libs:
-        for fname in ("epaper_2in66_b.py", "epaper_ui.py", "epaper_lab.py", "uQR.py"):
+        for fname in ("epaper_2in66_b.py", "jp_font.py", "epaper_ui.py", "epaper_lab.py", "uQR.py"):
             src = LIB_DIR / fname
             if src.is_file():
                 print(f"Syncing {fname} to Pico...", flush=True)

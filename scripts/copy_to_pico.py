@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ENV_FILE = ROOT / "pico" / ".env"
 FILES = (
     (ROOT / "pico" / "lib" / "epaper_2in66_b.py", "epaper_2in66_b.py"),
+    (ROOT / "pico" / "lib" / "jp_font.py", "jp_font.py"),
     (ROOT / "pico" / "lib" / "epaper_ui.py", "epaper_ui.py"),
     (ROOT / "pico" / "lib" / "epaper_lab.py", "epaper_lab.py"),
     (ROOT / "pico" / "lib" / "uQR.py", "uQR.py"),

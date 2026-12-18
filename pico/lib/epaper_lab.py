@@ -54,51 +54,51 @@ VCOM_MAP = {
 }
 
 SOURCE_V_MAP = {
-    "15.0V Std":  (0x41, 0x32),
-    "14.0V Soft": (0x3C, 0x2E),
-    "13.0V Mild": (0x37, 0x2A),
-    "16.0V Hi":   (0x46, 0x36),
+    "15.0V 標準": (0x41, 0x32),
+    "14.0V 弱め": (0x3C, 0x2E),
+    "13.0V 軽め": (0x37, 0x2A),
+    "16.0V 強め": (0x46, 0x36),
 }
 
 FR_MAP = {
-    "Auto":        None,
-    "FR5 ~0.46s":  0x5,
-    "FR6 ~0.38s":  0x6,
-    "FR7 ~0.30s":  0x7,
+    "自動":       None,
+    "FR5 ~0.46s": 0x5,
+    "FR6 ~0.38s": 0x6,
+    "FR7 ~0.30s": 0x7,
 }
 
 BORDER_MAP = {
-    "Hi-Z (0s)":  "hiz",
-    "White 1.0s": "white",
-    "Black 1.2s": "black",
-    "Red  2.2s":  "red",
+    "Hi-Z (0s)": "hiz",
+    "白 1.0s":   "white",
+    "黒 1.2s":   "black",
+    "赤 2.2s":   "red",
 }
 
 SPEED_MAP = {
-    "Ultra .19s": "ultra",
-    "Turbo .38s": "turbo260",
-    "Balnc .52s": "balanced",
-    "Crisp .84s": "crisp",
+    "最速 .19s": "ultra",
+    "高速 .38s": "turbo260",
+    "標準 .52s": "balanced",
+    "精細 .84s": "crisp",
 }
 
 POLL_MAP = {
-    "5s":  5,
-    "15s": 15,
-    "30s": 30,
-    "60s": 60,
-    "5m":  300,
+    "5秒":  5,
+    "15秒": 15,
+    "30秒": 30,
+    "60秒": 60,
+    "5分":  300,
 }
 
 AUTO_SLEEP_MAP = {
     "OFF": 0,
-    "1m":  60,
-    "5m":  300,
-    "15m": 900,
+    "1分":  60,
+    "5分":  300,
+    "15分": 900,
 }
 
 ROTATION_MAP = {
-    "0 deg":   0,
-    "180 deg": 180,
+    "0度":   0,
+    "180度": 180,
 }
 
 POLISH_STEPS = (0, 1, 2, 3, 4, 5)
@@ -176,7 +176,7 @@ def _make_polish_options(epd):
     opts = ["OFF (0.0s)"]
     for n in range(1, 6):
         tot = p1_ms + p2_ms * (n - 1)
-        opts.append("{}x (+{:.2f}s)".format(n, tot / 1000.0))
+        opts.append("{}回(+{:.2f}s)".format(n, tot / 1000.0))
     return opts
 
 
@@ -280,10 +280,10 @@ def run_source_v_calibration(display, inputs=None, source_v_item=None):
     prev_lut = epd.lut
     band_w = 74
     bands = [
-        ("13V", 0x37, 0x2A, "13.0V Mild"),
-        ("14V", 0x3C, 0x2E, "14.0V Soft"),
-        ("15V", 0x41, 0x32, "15.0V Std"),
-        ("16V", 0x46, 0x36, "16.0V Hi"),
+        ("13V", 0x37, 0x2A, "13.0V 軽め"),
+        ("14V", 0x3C, 0x2E, "14.0V 弱め"),
+        ("15V", 0x41, 0x32, "15.0V 標準"),
+        ("16V", 0x46, 0x36, "16.0V 強め"),
     ]
     try:
         epd.adaptive_partial = False
@@ -653,16 +653,16 @@ def run_ghost_stress(display):
                     fb.fill_rect(x, y, 14, 14, fg)
         display.flush(_internal=True)
 
-    display.clear_canvas()
-    fb.text("GHOSTING STRESS RESULT", 8, 10, COLOR_BLACK)
-    fb.hline(6, 24, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
-    fb.text("4x full-area inverted stress", 8, 36, COLOR_BLACK)
-    fb.text("recovered via fast partial", 8, 54, COLOR_BLACK)
-    fb.text("Watch Auto-Polish clean white!", 8, 76, COLOR_BLACK)
-    fb.text("VCOM=0x{:02X}  VSH1=0x{:02X}".format(display.epd.vcom, display.epd.vsh1), 8, 102, COLOR_BLACK)
-    fb.hline(6, 132, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
-    fb.text("LEFT/CTR: Clean back to menu", 8, 139, COLOR_BLACK)
-    display.flush(_internal=True)
+    display.show_text(
+        "残像テスト結果",
+        [
+            "4回の全面反転ストレスを実行",
+            "高速部分書き換えで白へ復帰",
+            "自動仕上げで残像が消えます",
+            "VCOM=0x{:02X}  VSH1=0x{:02X}".format(display.epd.vcom, display.epd.vsh1),
+        ],
+        footer="左/決定: メニューに戻る",
+    )
 
 
 def run_speed_benchmark(display):
@@ -709,14 +709,14 @@ def run_speed_benchmark(display):
 
     est_ms, est_n, est_pol = display.estimate_timing_ms()
     lines = [
-        "Pre:{} Est:{} +P{}:{}".format(epd.speed_preset, _fmt_sec(est_ms), est_n, _fmt_sec(est_pol)),
-        "Toggle:{}ms  Row:{}ms".format(t_tog, t_row),
-        "Popup: {}ms  Page:{}ms".format(t_pop, t_page),
-        "Pol1:{}ms  P2-{}:{}ms".format(t_p1, max(2, pol_ran), t_prest),
+        "設定:{} 予想:{} +仕上{}:{}".format(epd.speed_preset, _fmt_sec(est_ms), est_n, _fmt_sec(est_pol)),
+        "トグル:{}ms  行移動:{}ms".format(t_tog, t_row),
+        "ポップアップ:{}ms  全面:{}ms".format(t_pop, t_page),
+        "仕上1:{}ms  仕上2-{}:{}ms".format(t_p1, max(2, pol_ran), t_prest),
         "VCOM:0x{:02X} VSH1:0x{:02X}".format(epd.vcom, epd.vsh1),
     ]
     print("Speed Bench:", " | ".join(lines))
-    display.show_text("SPEED BENCHMARK", lines, footer="LEFT/CTR: Clean back to menu")
+    display.show_text("描画速度ベンチマーク", lines, footer="左/決定: メニューに戻る")
 
 
 def show_system_info_screen(display, cfg, extra_lines=None, boot_ms=0):
@@ -736,18 +736,18 @@ def show_system_info_screen(display, cfg, extra_lines=None, boot_ms=0):
     lines = []
     if extra_lines:
         lines.extend(list(extra_lines)[:2])
-    lines.append("Up:{:02d}:{:02d}:{:02d}  RAM:{}".format(up_h, up_m, up_sec, mem_str))
-    lines.append("Poll:{}s Sleep:{}s Rot:{}".format(
+    lines.append("稼働:{:02d}:{:02d}:{:02d}  RAM:{}".format(up_h, up_m, up_sec, mem_str))
+    lines.append("取得:{}秒 休止:{}秒 向き:{}度".format(
         cfg.get("poll_s", 5), cfg.get("auto_sleep_s", 0), display.rotation
     ))
-    lines.append("Spd:{} {} +P{}:{}".format(
-        display.epd.speed_preset, _fmt_sec(act_ms), pol_n, _fmt_sec(pol_ms)
+    lines.append("描画:{} +仕上{}:{}".format(
+        _fmt_sec(act_ms), pol_n, _fmt_sec(pol_ms)
     ))
     if len(lines) < 5:
-        lines.append("VCOM:0x{:02X} VSH1:0x{:02X} KW:{}".format(
+        lines.append("VCOM:0x{:02X} VSH1:0x{:02X} 待機:{}".format(
             display.epd.vcom, display.epd.vsh1, "ON" if display.keep_analog else "OFF"
         ))
-    display.show_text("SYSTEM INFO", lines[:5], footer="LEFT/CTR: Back to menu", clean=True)
+    display.show_text("システム情報", lines[:5], footer="左/決定: メニューに戻る", clean=True)
 
 
 def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_path=SETTINGS_PATH):
@@ -769,11 +769,11 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         polish_item.index = max(0, min(5, display.polish_passes))
         act_ms, pol_n, pol_ms = display.estimate_timing_ms()
         if display.mode == MODE_QUALITY:
-            footer = "20.0s (3-Color) L:Back"
+            footer = "20.0s (3色) 左:戻"
         elif pol_n > 0:
-            footer = "{} +P{}:{} L:Back".format(_fmt_sec(act_ms), pol_n, _fmt_sec(pol_ms))
+            footer = "{} +仕上{}:{} 左:戻".format(_fmt_sec(act_ms), pol_n, _fmt_sec(pol_ms))
         else:
-            footer = "{} (Pol OFF) L:Back".format(_fmt_sec(act_ms))
+            footer = "{} (仕上OFF) 左:戻".format(_fmt_sec(act_ms))
         for m in all_menus:
             m.footer = footer
         print("[Timing] active={}ms ({}) | polish={}x ({}ms / {})".format(
@@ -840,26 +840,26 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         tag_msg = "Saved to " + settings_path if ok else "Save failed!"
         print(tag_msg)
         display.show_text(
-            "SETTINGS SAVED" if ok else "SAVE FAILED",
+            "設定を保存しました" if ok else "保存に失敗しました",
             [
-                "File: " + settings_path,
-                "LED:{} Alert:{} KW:{}".format(
+                "保存先: " + settings_path,
+                "LED:{} 赤枠:{} 高速待機:{}".format(
                     "ON" if cfg["led"] else "OFF",
                     "ON" if cfg["alert_border"] else "OFF",
                     "ON" if cfg["keep_warm"] else "OFF",
                 ),
-                "Poll:{}s Sleep:{}s Rot:{}".format(
+                "取得:{}秒 休止:{}秒 向き:{}度".format(
                     cfg["poll_s"], cfg["auto_sleep_s"], cfg["rotation"]
                 ),
-                "Spd:{} Pol:{}x".format(cfg["speed_preset"], cfg["polish_passes"]),
+                "速度:{} 仕上げ:{}回".format(cfg["speed_preset"], cfg["polish_passes"]),
             ],
-            footer="LEFT/CTR: Back to menu",
+            footer="左/決定: メニューに戻る",
             clean=False,
         )
 
     # --- Expert ChoiceItems ---
     def on_speed(val):
-        if val.startswith("Qual"):
+        if val.startswith("3色"):
             display.set_mode(MODE_QUALITY)
         else:
             display.set_mode(MODE_FAST)
@@ -901,81 +901,81 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         print("Border ->", val)
 
     def on_theme(val):
-        display.set_theme(THEME_DARK if val == "Dark" else THEME_LIGHT)
+        display.set_theme(THEME_DARK if val == "ダーク" else THEME_LIGHT)
         cfg["theme"] = display.theme
         print("Theme ->", val)
 
     # --- Instantiate Widgets initialized from cfg ---
-    led_item = ToggleItem("Status LED", value=cfg.get("led", True), on_change=on_led)
-    alert_border_item = ToggleItem("Alert Border", value=cfg.get("alert_border", True), on_change=on_alert_border)
+    led_item = ToggleItem("状態LED", value=cfg.get("led", True), on_change=on_led)
+    alert_border_item = ToggleItem("新着の赤枠通知", value=cfg.get("alert_border", True), on_change=on_alert_border)
     poll_item = ChoiceItem(
-        "Poll cycle",
-        ["5s", "15s", "30s", "60s", "5m"],
-        value=_key_for_value(POLL_MAP, cfg.get("poll_s", 5), "5s"),
+        "取得間隔",
+        ["5秒", "15秒", "30秒", "60秒", "5分"],
+        value=_key_for_value(POLL_MAP, cfg.get("poll_s", 5), "5秒"),
         on_change=on_poll,
     )
     auto_sleep_item = ChoiceItem(
-        "Auto sleep",
-        ["OFF", "1m", "5m", "15m"],
+        "自動スリープ",
+        ["OFF", "1分", "5分", "15分"],
         value=_key_for_value(AUTO_SLEEP_MAP, cfg.get("auto_sleep_s", 0), "OFF"),
         on_change=on_auto_sleep,
     )
-    keep_warm_item = ToggleItem("Keep Warm", value=cfg.get("keep_warm", True), on_change=on_keep_warm)
+    keep_warm_item = ToggleItem("高速待機", value=cfg.get("keep_warm", True), on_change=on_keep_warm)
     rotation_item = ChoiceItem(
-        "Rotation",
-        ["0 deg", "180 deg"],
-        value=_key_for_value(ROTATION_MAP, cfg.get("rotation", 0), "0 deg"),
+        "画面の向き",
+        ["0度", "180度"],
+        value=_key_for_value(ROTATION_MAP, cfg.get("rotation", 0), "0度"),
         on_change=on_rotation,
     )
 
-    speed_val = "Qual 20.0s" if cfg.get("mode") == MODE_QUALITY else _key_for_value(
-        SPEED_MAP, cfg.get("speed_preset", "turbo260"), "Turbo .38s"
+    speed_val = "3色 20.0s" if cfg.get("mode") == MODE_QUALITY else _key_for_value(
+        SPEED_MAP, cfg.get("speed_preset", "turbo260"), "高速 .38s"
     )
     speed_item = ChoiceItem(
-        "Speed",
-        ["Ultra .19s", "Turbo .38s", "Balnc .52s", "Crisp .84s", "Qual 20.0s"],
+        "更新速度",
+        ["最速 .19s", "高速 .38s", "標準 .52s", "精細 .84s", "3色 20.0s"],
         value=speed_val,
         on_change=on_speed,
     )
     polish_item = ChoiceItem(
-        "Auto Polish",
+        "自動仕上げ",
         _make_polish_options(display.epd),
         index=max(0, min(5, int(cfg.get("polish_passes", 5)))),
         on_change=on_polish,
     )
     vcom_item = ChoiceItem(
-        "VCOM 0x2C",
+        "VCOM電圧",
         list(VCOM_MAP.keys()),
         value=_key_for_value(VCOM_MAP, cfg.get("vcom", 0x24), "-0.90V(24)"),
         on_change=on_vcom,
     )
     source_v_item = ChoiceItem(
-        "Source V",
+        "駆動電圧",
         list(SOURCE_V_MAP.keys()),
-        value=_key_for_value(SOURCE_V_MAP, (cfg.get("vsh1", 0x41), cfg.get("vsl", 0x32)), "15.0V Std"),
+        value=_key_for_value(SOURCE_V_MAP, (cfg.get("vsh1", 0x41), cfg.get("vsl", 0x32)), "15.0V 標準"),
         on_change=on_source_v,
     )
     fr_item = ChoiceItem(
-        "Frame rate",
+        "フレーム速度",
         list(FR_MAP.keys()),
-        value=_key_for_value(FR_MAP, cfg.get("fr_code", None), "Auto"),
+        value=_key_for_value(FR_MAP, cfg.get("fr_code", None), "自動"),
         on_change=on_fr,
     )
-    border_item = ChoiceItem("Border 3C", list(BORDER_MAP.keys()), value="Hi-Z (0s)", on_change=on_border)
+    border_item = ChoiceItem("外枠の色", list(BORDER_MAP.keys()), value="Hi-Z (0s)", on_change=on_border)
     theme_item = ChoiceItem(
-        "Theme",
-        ["Light", "Dark"],
-        value="Dark" if cfg.get("theme") == THEME_DARK else "Light",
+        "テーマ",
+        ["ライト", "ダーク"],
+        value="ダーク" if cfg.get("theme") == THEME_DARK else "ライト",
         on_change=on_theme,
     )
 
-    # Beginner-friendly Easy Fix ChoiceItems (each shows exact time delta in seconds!)
-    easy_dark_item = ChoiceItem("Darker black", ["Std (+0s)", "+1 (+0.05s)", "+2 (+0.10s)"], index=int(cfg.get("easy_dark", 0)))
-    easy_white_item = ChoiceItem("Whiter white", ["Std (+0s)", "+1 (+0.16s)", "+2 (+0.32s)"], index=int(cfg.get("easy_white", 0)))
-    easy_blk_ghost_item = ChoiceItem("Fix blk ghost", ["Std (+0s)", "Str +0.25s", "Max +0.50s"], index=int(cfg.get("easy_blk_ghost", 0)))
-    easy_wht_ghost_item = ChoiceItem("Fix wht ghost", ["Std (+0s)", "Str +0.02s", "Max +0.04s"], index=int(cfg.get("easy_wht_ghost", 0)))
-    easy_refresh_item = ChoiceItem("More refresh", ["Manual", "10x (3.6s)", "5x  (3.6s)", "Str (3.6s)"], index=int(cfg.get("easy_refresh", 0)))
-    easy_red_item = ChoiceItem("Fix red tint", ["Std (+0s)", "Mid +0.03s", "Max +0.06s"], index=int(cfg.get("easy_red", 0)))
+    # 初心者向けかんたん調整（各選択肢に表示時間への影響を秒表示）
+    easy_dark_item = ChoiceItem("黒を濃く", ["標準 (+0s)", "+1 (+0.05s)", "+2 (+0.10s)"], index=int(cfg.get("easy_dark", 0)))
+    easy_white_item = ChoiceItem("白を白く", ["標準 (+0s)", "+1 (+0.16s)", "+2 (+0.32s)"], index=int(cfg.get("easy_white", 0)))
+    easy_blk_ghost_item = ChoiceItem("黒の残像対策", ["標準 (+0s)", "強 +0.25s", "最大 +0.50s"], index=int(cfg.get("easy_blk_ghost", 0)))
+    easy_wht_ghost_item = ChoiceItem("白の残像対策", ["標準 (+0s)", "強 +0.02s", "最大 +0.04s"], index=int(cfg.get("easy_wht_ghost", 0)))
+    easy_refresh_item = ChoiceItem("自動リフレッシュ", ["手動", "10回 (3.6s)", "5回 (3.6s)", "強 (3.6s)"], index=int(cfg.get("easy_refresh", 0)))
+    easy_red_item = ChoiceItem("赤み対策", ["標準 (+0s)", "中 +0.03s", "最大 +0.06s"], index=int(cfg.get("easy_red", 0)))
 
     def apply_easy_tune(_val=None):
         base_preset = SPEED_PRESETS.get(display.epd.speed_preset, SPEED_PRESETS["turbo260"])
@@ -1108,9 +1108,9 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
             cb["on_sync"]()
         else:
             display.show_text(
-                "SYNC MESSAGE",
-                ["Demo mode: no Wi-Fi", "Use main.py for cloud sync"],
-                footer="LEFT/CTR: Back to menu",
+                "最新メッセージ取得",
+                ["デモモード（Wi-Fi未接続）", "本番は main.py で同期します"],
+                footer="左/決定: メニューに戻る",
             )
 
     def on_back_home():
@@ -1127,13 +1127,13 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         else:
             act_ms, pol_n, _ = display.estimate_timing_ms()
             display.show_qr(
-                "RE-PAIR QR",
+                "QR再ペアリング",
                 "https://pbl.s-t.work/#demo",
                 [
-                    "Scan to pair",
-                    display.epd.speed_preset + " " + _fmt_sec(act_ms),
-                    "Pol:{}x V:0x{:02X}".format(pol_n, display.epd.vcom),
-                    "LEFT: back",
+                    "スマホでQR読取",
+                    "速度 " + _fmt_sec(act_ms),
+                    "仕上げ:{}回".format(pol_n),
+                    "左: 戻る",
                 ],
                 clean=True,
             )
@@ -1143,9 +1143,9 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
             cb["on_reboot"]()
             return
         display.show_text(
-            "REBOOTING...",
-            ["Saving state & restarting", "Pico e-Paper Cloud"],
-            footer="Please wait...",
+            "再起動しています...",
+            ["状態を保存して再起動します", "教員メッセージボード"],
+            footer="しばらくお待ちください",
         )
         display.wait_idle()
         if hasattr(machine, "reset"):
@@ -1165,16 +1165,16 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
             inputs.set_rotated_180(False)
         led_item.value = True
         alert_border_item.value = True
-        poll_item.value = "5s"
+        poll_item.value = "5秒"
         auto_sleep_item.value = "OFF"
         keep_warm_item.value = True
-        rotation_item.value = "0 deg"
-        speed_item.value = "Turbo .38s"
+        rotation_item.value = "0度"
+        speed_item.value = "高速 .38s"
         vcom_item.value = "-0.90V(24)"
-        source_v_item.value = "15.0V Std"
-        fr_item.value = "Auto"
+        source_v_item.value = "15.0V 標準"
+        fr_item.value = "自動"
         border_item.value = "Hi-Z (0s)"
-        theme_item.value = "Light"
+        theme_item.value = "ライト"
         easy_dark_item.index = 0
         easy_white_item.index = 0
         easy_blk_ghost_item.index = 0
@@ -1194,10 +1194,10 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         if inputs is not None and nav_ref[0] is not None:
             nav_ref[0].reshow(clean=True)
 
-    # --- Level 3A: Display & Easy Fix ---
+    # --- Level 3A: 画面・かんたん調整 ---
     display_menu = Menu(
         display,
-        title="< SET > DISPLAY",
+        title="< 設定 > 画面",
         items=[
             easy_dark_item,
             easy_white_item,
@@ -1210,10 +1210,10 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         ],
     )
 
-    # --- Level 3B: Hardware & Network ---
+    # --- Level 3B: 本体・通信設定 ---
     hw_menu = Menu(
         display,
-        title="< SET > HW/NET",
+        title="< 設定 > 本体・通信",
         items=[
             led_item,
             alert_border_item,
@@ -1221,64 +1221,64 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
             auto_sleep_item,
             keep_warm_item,
             border_item,
-            ActionItem("Save settings", tag="[Save]", on_select=on_save_settings),
+            ActionItem("設定を保存", tag="[保存]", on_select=on_save_settings),
         ],
     )
 
-    # --- Level 3C: Expert & Calibration ---
+    # --- Level 3C: 詳細・キャリブ ---
     expert_menu = Menu(
         display,
-        title="< SET > EXPERT",
+        title="< 設定 > 詳細",
         items=[
             speed_item,
             polish_item,
             vcom_item,
             source_v_item,
             fr_item,
-            ActionItem("Source V Cal", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_source_v_calibration(display, inputs, source_v_item))),
-            ActionItem("White Calib", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_white_calibration(display, inputs))),
-            ActionItem("Black Calib", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_black_calibration(display, inputs))),
-            ActionItem("VCOM Calib", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_vcom_calibration(display, inputs, vcom_item))),
-            ActionItem("Polish 0/1/2", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_polish_comparison(display, inputs, polish_item))),
-            ActionItem("Speed Bench", tag="[Ms]", on_select=lambda: run_speed_benchmark(display)),
-            ActionItem("Ghost Stress", tag="[Run]", on_select=lambda: run_ghost_stress(display)),
+            ActionItem("駆動電圧テスト", tag="[調整]", on_select=lambda: _run_interactive_calib(lambda: run_source_v_calibration(display, inputs, source_v_item))),
+            ActionItem("白レベル調整", tag="[調整]", on_select=lambda: _run_interactive_calib(lambda: run_white_calibration(display, inputs))),
+            ActionItem("黒レベル調整", tag="[調整]", on_select=lambda: _run_interactive_calib(lambda: run_black_calibration(display, inputs))),
+            ActionItem("VCOM調整", tag="[調整]", on_select=lambda: _run_interactive_calib(lambda: run_vcom_calibration(display, inputs, vcom_item))),
+            ActionItem("仕上げ回数比較", tag="[比較]", on_select=lambda: _run_interactive_calib(lambda: run_polish_comparison(display, inputs, polish_item))),
+            ActionItem("描画速度計測", tag="[計測]", on_select=lambda: run_speed_benchmark(display)),
+            ActionItem("残像テスト", tag="[実行]", on_select=lambda: run_ghost_stress(display)),
         ],
     )
 
-    # --- Level 3D: System & Power ---
+    # --- Level 3D: システム・電源 ---
     system_items = [
-        ActionItem("System Info", tag="[Info]", on_select=show_info),
-        ActionItem("Fast Clean", tag="[3.6s]", on_select=lambda: display.force_clean(fast=True)),
-        ActionItem("Full Clear", tag="[20s]", on_select=lambda: display.force_clean(fast=False)),
-        ActionItem("Reset Default", tag="[3.6s]", on_select=reset_all_defaults),
-        ActionItem("Re-pair QR", tag="[QR]", on_select=on_repair_qr),
-        ActionItem("Reboot", tag="[Boot]", on_select=on_reboot),
+        ActionItem("システム情報", tag="[情報]", on_select=show_info),
+        ActionItem("高速リフレッシュ", tag="[3.6s]", on_select=lambda: display.force_clean(fast=True)),
+        ActionItem("完全リフレッシュ", tag="[20s]", on_select=lambda: display.force_clean(fast=False)),
+        ActionItem("初期設定に戻す", tag="[3.6s]", on_select=reset_all_defaults),
+        ActionItem("QR再ペアリング", tag="[QR]", on_select=on_repair_qr),
+        ActionItem("再起動", tag="[実行]", on_select=on_reboot),
     ]
     if cb.get("on_exit") is not None:
-        system_items.append(ActionItem("Sleep & Exit", tag="[Quit]", on_select=cb["on_exit"]))
-    system_menu = Menu(display, title="< SET > SYSTEM", items=system_items)
+        system_items.append(ActionItem("スリープ終了", tag="[終了]", on_select=cb["on_exit"]))
+    system_menu = Menu(display, title="< 設定 > システム", items=system_items)
 
-    # --- Level 2: Settings Hub ---
+    # --- Level 2: 設定ハブ ---
     settings_menu = Menu(
         display,
-        title="< SETTINGS",
+        title="< 設定",
         items=[
-            SubmenuItem("Display & Easy", target=display_menu),
-            SubmenuItem("Hardware & Net", target=hw_menu),
-            SubmenuItem("Expert & Calib", target=expert_menu),
-            SubmenuItem("System & Power", target=system_menu),
+            SubmenuItem("画面・かんたん調整", target=display_menu),
+            SubmenuItem("本体・通信設定", target=hw_menu),
+            SubmenuItem("詳細・キャリブ", target=expert_menu),
+            SubmenuItem("システム・電源", target=system_menu),
         ],
     )
 
-    # --- Level 1: Root Product Menu ---
+    # --- Level 1: メインメニュー ---
     root_menu = Menu(
         display,
-        title="MENU",
+        title="メニュー",
         items=[
-            ActionItem("Back to Board", tag="[Home]", on_select=on_back_home),
-            ActionItem("Get Message", tag="[Sync]", on_select=on_sync),
-            ActionItem("Device Status", tag="[Info]", on_select=on_status),
-            SubmenuItem("Settings", target=settings_menu),
+            ActionItem("ボードに戻る", tag="[戻る]", on_select=on_back_home),
+            ActionItem("最新を取得", tag="[更新]", on_select=on_sync),
+            ActionItem("端末の状態", tag="[情報]", on_select=on_status),
+            SubmenuItem("設定", target=settings_menu),
         ],
     )
 
@@ -1323,9 +1323,9 @@ def run_lab(display=None, inputs=None):
     running = [True]
     boot_ms = time.ticks_ms()
     demo_msgs = [
-        ("PICO e-PAPER CLOUD", ["Welcome to your smart", "desk signboard!", "", "Press U/D/L/R for Menu"]),
-        ("NEW MESSAGE #1", ["Meeting in Room 302", "at 14:30 today.", "", "CTR: Next / Clear Alert"]),
-        ("NEW MESSAGE #2", ["Coffee break at 15:00!", "Status: Online (Demo)", "", "CTR: Next / Clear Alert"]),
+        ("教員メッセージボード", ["現在地: 2階 職員室", "授業中です。15時ごろ", "職員室へ戻ります。", "矢印キーでメニューを開けます"]),
+        ("新着メッセージ #1", ["現在地: 体育館前", "部活動の指導中です。", "急用は職員室まで。", "決定: 赤枠解除 / 次へ"]),
+        ("新着メッセージ #2", ["現在地: 3階 302教室", "会議中です（14:30〜）", "終了後すぐ戻ります。", "決定: 赤枠解除 / 次へ"]),
     ]
     state = {
         "screen": "home",   # "home", "menu", "overlay", "sleeping"
@@ -1337,7 +1337,7 @@ def run_lab(display=None, inputs=None):
     def render_home(clean=False):
         state["screen"] = "home"
         title, lines = demo_msgs[state["msg_idx"]]
-        display.show_text(title, lines, footer="CTR:Sync  Arrows:Menu", clean=clean)
+        display.show_text(title, lines, footer="決定:更新  矢印:メニュー", clean=clean)
 
     def demo_sync():
         state["msg_idx"] = (state["msg_idx"] + 1) % len(demo_msgs)
@@ -1357,7 +1357,7 @@ def run_lab(display=None, inputs=None):
             "on_home": lambda: render_home(clean=False),
             "on_sync": demo_sync,
             "on_exit": stop_lab,
-            "get_system_info": lambda: ["Mode: Standalone Demo", "Wi-Fi: Not connected"],
+            "get_system_info": lambda: ["モード: スタンドアロンデモ", "Wi-Fi: 未接続"],
         },
     )
 

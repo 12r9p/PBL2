@@ -62,6 +62,10 @@ except ImportError:
         import json
     except ImportError:
         json = None
+try:
+    import jp_font
+except ImportError:
+    jp_font = None
 
 from epaper_2in66_b import EPD_2in66_B
 
@@ -240,6 +244,90 @@ def save_settings(data, path="settings.json"):
         return True
     except Exception:
         return False
+
+
+# ---------------------------------------------------------------------------
+# Mixed Japanese (12x12 bitmap) + ASCII (8x8 framebuf) text rendering
+# ---------------------------------------------------------------------------
+
+def text_width(text):
+    """Return pixel width of a mixed ASCII (8px) / Japanese (12px) string."""
+    w = 0
+    for ch in str(text):
+        if ord(ch) < 0x80:
+            w += 8
+        elif jp_font is not None:
+            w += jp_font.FONT_W
+        else:
+            w += 8
+    return w
+
+
+def clip_text(text, max_px):
+    """Clip a mixed ASCII/Japanese string so its pixel width fits within max_px."""
+    s = str(text)
+    w = 0
+    out = []
+    for ch in s:
+        cw = 8 if (ord(ch) < 0x80 or jp_font is None) else jp_font.FONT_W
+        if w + cw > max_px:
+            break
+        out.append(ch)
+        w += cw
+    return "".join(out)
+
+
+def draw_text(fb, text, x, y, color=COLOR_BLACK):
+    """Draw mixed Japanese (12x12) and ASCII (8x8, baseline-aligned at y+2) text."""
+    s = str(text)
+    if not s:
+        return
+    # Fast path for pure ASCII strings
+    has_non_ascii = False
+    for ch in s:
+        if ord(ch) >= 0x80:
+            has_non_ascii = True
+            break
+    if not has_non_ascii or jp_font is None:
+        fb.text(s, x, y + 2, color)
+        return
+
+    cx = x
+    data = jp_font.DATA
+    get_off = jp_font.get_glyph_offset
+    fw = jp_font.FONT_W
+    fh = jp_font.FONT_H
+    ascii_run = []
+    ascii_x = cx
+
+    def flush_ascii():
+        if ascii_run:
+            fb.text("".join(ascii_run), ascii_x, y + 2, color)
+            ascii_run[:] = []
+
+    for ch in s:
+        if ord(ch) < 0x80:
+            if not ascii_run:
+                ascii_x = cx
+            ascii_run.append(ch)
+            cx += 8
+        else:
+            flush_ascii()
+            off = get_off(ch)
+            if off >= 0:
+                for row in range(fh):
+                    bits = (data[off] << 8) | data[off + 1]
+                    off += 2
+                    if bits:
+                        ry = y + row
+                        for col in range(fw):
+                            if bits & (0x8000 >> col):
+                                fb.pixel(cx + col, ry, color)
+                cx += fw
+            else:
+                fb.text("?", cx, y + 2, color)
+                cx += 8
+    flush_ascii()
 
 
 # ---------------------------------------------------------------------------
@@ -649,16 +737,16 @@ class Display:
         self.clear_canvas()
         use_red_title = accent_red or (self.mode == MODE_QUALITY)
         title_plane = self.red if use_red_title else self.canvas
-        title_plane.text(str(title)[:35], 6, 10, COLOR_BLACK)
-        self.canvas.hline(6, 28, self.width - 12, COLOR_BLACK)
+        draw_text(title_plane, clip_text(title, self.width - 12), 6, 7, COLOR_BLACK)
+        self.canvas.hline(6, 24, self.width - 12, COLOR_BLACK)
 
         max_lines = 5 if footer else 6
         for idx, line in enumerate(lines[:max_lines]):
-            self.canvas.text(str(line)[:35], 6, 40 + idx * 18, COLOR_BLACK)
+            draw_text(self.canvas, clip_text(line, self.width - 12), 6, 33 + idx * 19, COLOR_BLACK)
 
         if footer:
             self.canvas.hline(6, 132, self.width - 12, COLOR_BLACK)
-            self.canvas.text(str(footer)[:35], 6, 139, COLOR_BLACK)
+            draw_text(self.canvas, clip_text(footer, self.width - 12), 6, 137, COLOR_BLACK)
 
         if clean and self.mode == MODE_FAST and not accent_red and not force_full:
             self.fast_clear()
@@ -671,10 +759,10 @@ class Display:
         self.clear_canvas()
         use_red_title = accent_red or (self.mode == MODE_QUALITY)
         title_plane = self.red if use_red_title else self.canvas
-        title_plane.text(str(title)[:16], 6, 10, COLOR_BLACK)
-        self.canvas.hline(6, 28, 128, COLOR_BLACK)
+        draw_text(title_plane, clip_text(title, 132), 6, 7, COLOR_BLACK)
+        self.canvas.hline(6, 24, 132, COLOR_BLACK)
         for idx, line in enumerate(lines[:5]):
-            self.canvas.text(str(line)[:16], 6, 42 + idx * 18, COLOR_BLACK)
+            draw_text(self.canvas, clip_text(line, 132), 6, 34 + idx * 19, COLOR_BLACK)
 
         qr = QRCode(error_correction=ERROR_CORRECT_M, border=4)
         qr.add_data(payload)
@@ -1038,9 +1126,9 @@ class Menu:
     ROW_X = 8
     ROW_W = 280
 
-    POP_X = 160
+    POP_X = 148
     POP_Y = 8
-    POP_W = 130
+    POP_W = 142
     POP_H = 134
     POP_SHADOW = 3
     POP_ROW_TOP = POP_Y + 20
@@ -1116,13 +1204,13 @@ class Menu:
         fb = self.display.canvas
         fb.fill_rect(0, 0, LANDSCAPE_WIDTH, 21, COLOR_WHITE)
         title_plane = self.display.red if self.display.mode == MODE_QUALITY else fb
-        title_plane.text(self.title[:22], 8, 7, COLOR_BLACK)
         if self.total_pages() > 1:
-            pg_text = "Page {}/{}".format(self.page + 1, self.total_pages())
-            fb.text(pg_text, LANDSCAPE_WIDTH - 8 - len(pg_text) * 8, 7, COLOR_BLACK)
+            right_text = "{}/{}".format(self.page + 1, self.total_pages())
         else:
-            mode_tag = "FAST" if self.display.mode == MODE_FAST else "QUAL"
-            fb.text(mode_tag, LANDSCAPE_WIDTH - 8 - len(mode_tag) * 8, 7, COLOR_BLACK)
+            right_text = "高速" if self.display.mode == MODE_FAST else "3色"
+        rw = text_width(right_text)
+        draw_text(title_plane, clip_text(self.title, LANDSCAPE_WIDTH - rw - 24), 8, 5, COLOR_BLACK)
+        draw_text(fb, right_text, LANDSCAPE_WIDTH - 8 - rw, 5, COLOR_BLACK)
         fb.hline(6, 21, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
 
     def _draw_main_row(self, slot):
@@ -1143,17 +1231,22 @@ class Menu:
         elif slot < self.PAGE_SIZE - 1:
             self._draw_dotted_hline(self.ROW_X + 6, y + self.ROW_H + 2, self.ROW_W - 12)
 
-        fb.text(item.label[:20], self.ROW_X + 22, y + 7, COLOR_BLACK)
-
+        right_w = 0
         if item.kind == "toggle":
             self._draw_toggle(self.ROW_X + self.ROW_W - 42, y + 5, item.value)
+            right_w = 48
         elif item.kind == "choice":
             val = item.value + " >"
-            fb.text(val, self.ROW_X + self.ROW_W - 8 - len(val) * 8, y + 7, COLOR_BLACK)
+            right_w = text_width(val) + 12
+            draw_text(fb, val, self.ROW_X + self.ROW_W - 8 - text_width(val), y + 5, COLOR_BLACK)
         else:
             val = item.tag
             if val:
-                fb.text(val, self.ROW_X + self.ROW_W - 8 - len(val) * 8, y + 7, COLOR_BLACK)
+                right_w = text_width(val) + 12
+                draw_text(fb, val, self.ROW_X + self.ROW_W - 8 - text_width(val), y + 5, COLOR_BLACK)
+
+        max_label_px = max(60, self.ROW_W - 26 - right_w)
+        draw_text(fb, clip_text(item.label, max_label_px), self.ROW_X + 22, y + 5, COLOR_BLACK)
 
     def _draw_footer(self):
         fb = self.display.canvas
@@ -1162,21 +1255,23 @@ class Menu:
         if self.footer is not None:
             hint = str(self.footer)
         elif self.on_back is not None:
-            hint = "U/D:Sel R:Open L:Back"
+            hint = "上下:選択 右:開く 左:戻る"
         else:
-            hint = "U/D:Sel R/CTR:Open"
-        fb.text(hint[:30], 8, 140, COLOR_BLACK)
+            hint = "上下:選択 右/決定:開く"
 
         pages = self.total_pages()
+        pills_w = 0
         if pages > 1:
             step = 14 if pages <= 5 else 10
             pill_w = 10 if pages <= 5 else 7
+            pills_w = pages * step + 12
             px = LANDSCAPE_WIDTH - 8 - pages * step
             for p in range(pages):
                 if p == self.page:
                     fb.fill_rect(px + p * step, 141, pill_w, 6, COLOR_BLACK)
                 else:
                     fb.rect(px + p * step, 141, pill_w, 6, COLOR_BLACK)
+        draw_text(fb, clip_text(hint, LANDSCAPE_WIDTH - 16 - pills_w), 8, 137, COLOR_BLACK)
 
     def _draw_popup_row(self, opt_idx):
         fb = self.display.canvas
@@ -1192,7 +1287,7 @@ class Menu:
             self._draw_round_rect(rx, y, rw, self.POP_ROW_H)
             fb.fill_rect(rx + 2, y + 3, 3, self.POP_ROW_H - 6, COLOR_BLACK)
         self._draw_radio(rx + 12, y + 7, is_cur)
-        fb.text(item.options[opt_idx][:12], rx + 22, y + 4, COLOR_BLACK)
+        draw_text(fb, clip_text(item.options[opt_idx], rw - 24), rx + 22, y + 2, COLOR_BLACK)
 
     def _draw_popup(self):
         fb = self.display.canvas
@@ -1213,14 +1308,14 @@ class Menu:
         fb.fill_rect(px, py, pw, ph, COLOR_WHITE)
         self._draw_round_rect(px, py, pw, ph)
         fb.rect(px + 2, py + 2, pw - 4, ph - 4, COLOR_BLACK)
-        fb.text(item.label[:14], px + 8, py + 7, COLOR_BLACK)
+        draw_text(fb, clip_text(item.label, pw - 14), px + 8, py + 4, COLOR_BLACK)
         fb.hline(px + 6, py + 18, pw - 12, COLOR_BLACK)
 
         for idx in range(min(6, len(item.options))):
             self._draw_popup_row(idx)
 
-        self._draw_dotted_hline(px + 6, py + ph - 16, pw - 12)
-        fb.text("CTR:OK L:Back", px + 12, py + ph - 12, COLOR_BLACK)
+        self._draw_dotted_hline(px + 6, py + ph - 17, pw - 12)
+        draw_text(fb, clip_text("決定:OK 左:戻", pw - 14), px + 8, py + ph - 15, COLOR_BLACK)
 
     def _render_canvas(self):
         self.display.clear_canvas()
