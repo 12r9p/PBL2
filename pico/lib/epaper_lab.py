@@ -46,24 +46,46 @@ SOURCE_V_MAP = {
 
 FR_MAP = {
     "Auto":        None,
-    "FR5 (82Hz)":  0x5,
-    "FR6 (100Hz)": 0x6,
-    "FR7 (125Hz)": 0x7,
+    "FR5 ~0.46s":  0x5,
+    "FR6 ~0.38s":  0x6,
+    "FR7 ~0.30s":  0x7,
 }
 
 BORDER_MAP = {
-    "Hi-Z":  "hiz",
-    "White": "white",
-    "Black": "black",
-    "Red":   "red",
+    "Hi-Z (0s)":  "hiz",
+    "White 1.0s": "white",
+    "Black 1.2s": "black",
+    "Red  2.2s":  "red",
 }
 
 SPEED_MAP = {
-    "Ultra":    "ultra",
-    "Turbo260": "turbo260",
-    "Balanced": "balanced",
-    "Crisp":    "crisp",
+    "Ultra .19s": "ultra",
+    "Turbo .38s": "turbo260",
+    "Balnc .52s": "balanced",
+    "Crisp .84s": "crisp",
 }
+
+POLISH_STEPS = (0, 1, 2, 3, 4, 5)
+
+
+def _fmt_sec(ms):
+    return "{:.2f}s".format(ms / 1000.0)
+
+
+def _make_polish_options(epd):
+    p1_ms = 0
+    p2_ms = 0
+    # Estimate per-pass ms directly from active polish LUTs
+    prev = epd.polish_max_passes
+    epd.polish_max_passes = 2
+    p1_ms, tot2 = epd.estimate_polish_ms()
+    p2_ms = max(0, tot2 - p1_ms)
+    epd.polish_max_passes = prev
+    opts = ["OFF (0.0s)"]
+    for n in range(1, 6):
+        tot = p1_ms + p2_ms * (n - 1)
+        opts.append("{}x (+{:.2f}s)".format(n, tot / 1000.0))
+    return opts
 
 
 def _draw_round_rect(fb, x, y, w, h):
@@ -437,14 +459,14 @@ def run_polish_comparison(display, inputs=None, polish_item=None):
     col_w = 96
     margin = 4
     cols = [
-        ("0-PASS", 0, "OFF"),
-        ("1-PASS", 1, "1x"),
-        ("2-PASS", 2, "2x"),
+        ("0-PASS", 0),
+        ("1-PASS", 1),
+        ("2-PASS", 2),
     ]
     prev_max = epd.polish_max_passes
     try:
         epd.polish_max_passes = 2
-        for i, (label, _, _) in enumerate(cols):
+        for i, (label, _) in enumerate(cols):
             x0 = margin + i * col_w
             fb.fill_rect(x0, 0, col_w, LANDSCAPE_HEIGHT, COLOR_WHITE)
             if i > 0:
@@ -460,7 +482,7 @@ def run_polish_comparison(display, inputs=None, polish_item=None):
             epd._unpolished_rect = None
             epd._polish_stage = 0
 
-        for i, (label, passes, _) in enumerate(cols):
+        for i, (label, passes) in enumerate(cols):
             x0 = margin + i * col_w
             fb.fill_rect(x0 + 8, 24, col_w - 16, 26, COLOR_WHITE)
             _draw_round_rect(fb, x0 + 6, 26, col_w - 12, 20)
@@ -512,11 +534,11 @@ def run_polish_comparison(display, inputs=None, polish_item=None):
         band_w=col_w, margin=margin, title="Polish Calib",
     )
     if chosen is not None:
-        _, passes, opt_label = cols[chosen]
+        _, passes = cols[chosen]
         display.set_polish_passes(passes)
         if polish_item is not None:
-            polish_item.value = opt_label
-        print("Applied Polish Calib -> {} ({}x)".format(opt_label, passes))
+            polish_item.index = passes
+        print("Applied Polish Calib -> {}x".format(passes))
         return True
     return False
 
@@ -575,21 +597,25 @@ def run_speed_benchmark(display):
         lambda: (fb.fill(COLOR_WHITE), fb.text("BENCHMARK...", 8, 10, COLOR_BLACK)),
     )
     t_p1 = 0
-    t_p2 = 0
+    t_prest = 0
+    pol_ran = 0
     if epd.polish_max_passes >= 1 and epd.needs_polish():
         tp = time.ticks_ms()
         epd.polish(pass_num=1)
         t_p1 = time.ticks_diff(time.ticks_ms(), tp)
-    if epd.polish_max_passes >= 2 and epd.needs_polish():
+        pol_ran = 1
+    while epd.needs_polish():
         tp = time.ticks_ms()
-        epd.polish(pass_num=2)
-        t_p2 = time.ticks_diff(time.ticks_ms(), tp)
+        epd.polish()
+        t_prest += time.ticks_diff(time.ticks_ms(), tp)
+        pol_ran += 1
 
+    est_ms, est_n, est_pol = display.estimate_timing_ms()
     lines = [
-        "Preset:{}  Polish:{}x".format(epd.speed_preset, epd.polish_max_passes),
-        "Toggle: {}ms  Row: {}ms".format(t_tog, t_row),
-        "Popup:  {}ms  Page:{}ms".format(t_pop, t_page),
-        "Polish1:{}ms  Pol2:{}ms".format(t_p1, t_p2),
+        "Pre:{} Est:{} +P{}:{}".format(epd.speed_preset, _fmt_sec(est_ms), est_n, _fmt_sec(est_pol)),
+        "Toggle:{}ms  Row:{}ms".format(t_tog, t_row),
+        "Popup: {}ms  Page:{}ms".format(t_pop, t_page),
+        "Pol1:{}ms  P2-{}:{}ms".format(t_p1, max(2, pol_ran), t_prest),
         "VCOM:0x{:02X} VSH1:0x{:02X}".format(epd.vcom, epd.vsh1),
     ]
     print("Speed Bench:", " | ".join(lines))
@@ -600,19 +626,37 @@ def create_lab_menu(display, inputs=None, on_exit=None):
     """Build the full Easy-Fix + Expert Config + Calibration Lab Menu."""
     menu_ref = [None]
 
+    def sync_timing_display():
+        polish_item.options = _make_polish_options(display.epd)
+        polish_item.index = max(0, min(5, display.polish_passes))
+        act_ms, pol_n, pol_ms = display.estimate_timing_ms()
+        if display.mode == MODE_QUALITY:
+            footer = "20.0s (3-Color)"
+        elif pol_n > 0:
+            footer = "{} +P{}:{}".format(_fmt_sec(act_ms), pol_n, _fmt_sec(pol_ms))
+        else:
+            footer = "{} (Polish OFF)".format(_fmt_sec(act_ms))
+        if menu_ref[0] is not None:
+            menu_ref[0].footer = footer
+        print("[Timing] active={}ms ({}) | polish={}x ({}ms / {})".format(
+            act_ms, _fmt_sec(act_ms), pol_n, pol_ms, _fmt_sec(pol_ms)
+        ))
+
     # Expert ChoiceItems (declared upfront so Easy Fix & Calibs stay synced with them)
     def on_speed(val):
-        if val == "Quality":
+        if val.startswith("Qual"):
             display.set_mode(MODE_QUALITY)
         else:
             display.set_mode(MODE_FAST)
             display.set_speed_preset(SPEED_MAP[val])
+        sync_timing_display()
         print("Speed ->", val)
 
-    def on_polish(val):
-        passes = {"OFF": 0, "1x": 1, "2x": 2, "3x": 3, "4x": 4, "5x": 5}[val]
+    def on_polish(_val):
+        passes = polish_item.index
         display.set_polish_passes(passes)
-        print("Auto Polish ->", val)
+        sync_timing_display()
+        print("Auto Polish ->", polish_item.value)
 
     def on_vcom(val):
         code = VCOM_MAP[val]
@@ -626,6 +670,7 @@ def create_lab_menu(display, inputs=None, on_exit=None):
 
     def on_fr(val):
         display.set_frame_rate(FR_MAP[val])
+        sync_timing_display()
         print("Frame rate ->", val)
 
     def on_border(val):
@@ -636,21 +681,31 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         display.set_theme(THEME_DARK if val == "Dark" else THEME_LIGHT)
         print("Theme ->", val)
 
-    speed_item = ChoiceItem("Speed", ["Ultra", "Turbo260", "Balanced", "Crisp", "Quality"], value="Turbo260", on_change=on_speed)
-    polish_item = ChoiceItem("Auto Polish", ["OFF", "1x", "2x", "3x", "4x", "5x"], value="5x", on_change=on_polish)
+    speed_item = ChoiceItem(
+        "Speed",
+        ["Ultra .19s", "Turbo .38s", "Balnc .52s", "Crisp .84s", "Qual 20.0s"],
+        value="Turbo .38s",
+        on_change=on_speed,
+    )
+    polish_item = ChoiceItem(
+        "Auto Polish",
+        _make_polish_options(display.epd),
+        index=display.polish_passes,
+        on_change=on_polish,
+    )
     vcom_item = ChoiceItem("VCOM 0x2C", list(VCOM_MAP.keys()), value="-0.90V(24)", on_change=on_vcom)
     source_v_item = ChoiceItem("Source V", list(SOURCE_V_MAP.keys()), value="15.0V Std", on_change=on_source_v)
     fr_item = ChoiceItem("Frame rate", list(FR_MAP.keys()), value="Auto", on_change=on_fr)
-    border_item = ChoiceItem("Border 3C", list(BORDER_MAP.keys()), value="Hi-Z", on_change=on_border)
+    border_item = ChoiceItem("Border 3C", list(BORDER_MAP.keys()), value="Hi-Z (0s)", on_change=on_border)
     theme_item = ChoiceItem("Theme", ["Light", "Dark"], value="Light", on_change=on_theme)
 
-    # Beginner-friendly Easy Fix ChoiceItems (compose cleanly over active base preset)
-    easy_dark_item = ChoiceItem("Darker black", ["Std", "+1 Dark", "+2 Deep"], value="Std")
-    easy_white_item = ChoiceItem("Whiter white", ["Std", "+1 Bright", "+2 Pure"], value="Std")
-    easy_blk_ghost_item = ChoiceItem("Fix blk ghost", ["Std", "Strong", "Max"], value="Std")
-    easy_wht_ghost_item = ChoiceItem("Fix wht ghost", ["Std", "Strong", "Max"], value="Std")
-    easy_refresh_item = ChoiceItem("More refresh", ["Manual", "Every 10", "Every 5", "Strong"], value="Manual")
-    easy_red_item = ChoiceItem("Fix red tint", ["Std", "Anti-Red", "Max"], value="Std")
+    # Beginner-friendly Easy Fix ChoiceItems (each shows exact time delta in seconds!)
+    easy_dark_item = ChoiceItem("Darker black", ["Std (+0s)", "+1 (+0.05s)", "+2 (+0.10s)"], index=0)
+    easy_white_item = ChoiceItem("Whiter white", ["Std (+0s)", "+1 (+0.16s)", "+2 (+0.32s)"], index=0)
+    easy_blk_ghost_item = ChoiceItem("Fix blk ghost", ["Std (+0s)", "Str +0.25s", "Max +0.50s"], index=0)
+    easy_wht_ghost_item = ChoiceItem("Fix wht ghost", ["Std (+0s)", "Str +0.02s", "Max +0.04s"], index=0)
+    easy_refresh_item = ChoiceItem("More refresh", ["Manual", "10x (3.6s)", "5x  (3.6s)", "Str (3.6s)"], index=0)
+    easy_red_item = ChoiceItem("Fix red tint", ["Std (+0s)", "Mid +0.03s", "Max +0.06s"], index=0)
 
     def apply_easy_tune(_val=None):
         base_preset = SPEED_PRESETS.get(display.epd.speed_preset, SPEED_PRESETS["turbo260"])
@@ -687,7 +742,6 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         p2_w += bg * 4
         if bg > 0 and display.polish_passes < 2:
             display.set_polish_passes(2)
-            polish_item.value = "2x"
 
         # 4. Fix white ghosting / pale text (白残像・文字ぼけ対策)
         wg = easy_wht_ghost_item.index
@@ -706,19 +760,18 @@ def create_lab_menu(display, inputs=None, on_exit=None):
             p1_b = max(0, p1_b - rt * 3)
 
         # 6. More refresh (画面リフレッシュ不足対策)
-        mr = easy_refresh_item.value
-        if mr == "Manual":
+        mr_idx = easy_refresh_item.index
+        if mr_idx == 0:
             display.full_refresh_every = 0
-        elif mr == "Every 10":
+        elif mr_idx == 1:
             display.full_refresh_every = 10
-        elif mr == "Every 5":
+        elif mr_idx == 2:
             display.full_refresh_every = 5
-        elif mr == "Strong":
+        elif mr_idx == 3:
             display.full_refresh_every = 8
             white_f += 4
             if display.polish_passes < 2:
                 display.set_polish_passes(2)
-                polish_item.value = "2x"
 
         display.epd.vcom = vcom_val
         display.epd._p1_w, display.epd._p1_b = p1_w, p1_b
@@ -732,6 +785,7 @@ def create_lab_menu(display, inputs=None, on_exit=None):
             keep_black=keep_b,
             reset_frames=reset_f,
         )
+        sync_timing_display()
         print(
             "Easy Tune applied: w={} b={}+{} rst={} kb={} kw={} vcom=0x{:02X} p1={}/{} p2={}/{} every={}".format(
                 white_f, black_f, fin_b, reset_f, keep_b, keep_w, vcom_val,
@@ -750,12 +804,13 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         easy_it.on_change = apply_easy_tune
 
     def show_qr_preview():
+        act_ms, pol_n, _ = display.estimate_timing_ms()
         display.show_qr(
             "QR PREVIEW",
             "https://pbl.s-t.work/#lab",
             [
-                display.epd.speed_preset,
-                "Pol:{}x V:0x{:02X}".format(display.polish_passes, display.epd.vcom),
+                display.epd.speed_preset + " " + _fmt_sec(act_ms),
+                "Pol:{}x V:0x{:02X}".format(pol_n, display.epd.vcom),
                 "LEFT: back",
             ],
             clean=True,
@@ -763,19 +818,19 @@ def create_lab_menu(display, inputs=None, on_exit=None):
 
     def reset_all_defaults():
         display.reset_defaults()
-        speed_item.value = "Turbo260"
-        polish_item.value = "5x"
+        speed_item.value = "Turbo .38s"
         vcom_item.value = "-0.90V(24)"
         source_v_item.value = "15.0V Std"
         fr_item.value = "Auto"
-        border_item.value = "Hi-Z"
+        border_item.value = "Hi-Z (0s)"
         theme_item.value = "Light"
-        easy_dark_item.value = "Std"
-        easy_white_item.value = "Std"
-        easy_blk_ghost_item.value = "Std"
-        easy_wht_ghost_item.value = "Std"
-        easy_refresh_item.value = "Manual"
-        easy_red_item.value = "Std"
+        easy_dark_item.index = 0
+        easy_white_item.index = 0
+        easy_blk_ghost_item.index = 0
+        easy_wht_ghost_item.index = 0
+        easy_refresh_item.index = 0
+        easy_red_item.index = 0
+        sync_timing_display()
         print("All e-Paper settings reset to defaults!")
         if menu_ref[0] is not None:
             menu_ref[0].page = 0
@@ -784,6 +839,7 @@ def create_lab_menu(display, inputs=None, on_exit=None):
 
     def _run_interactive_calib(fn):
         fn()
+        sync_timing_display()
         if inputs is not None and menu_ref[0] is not None:
             menu_ref[0].show(clean=True)
 
@@ -796,8 +852,8 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         # Page 2: Easy Fix (お悩み別クイック調整 2) & Reset
         easy_refresh_item,
         easy_red_item,
-        ActionItem("Fast Clean 4s", tag="[Run]", on_select=lambda: display.force_clean(fast=True)),
-        ActionItem("Reset Default", tag="[Rst]", on_select=reset_all_defaults),
+        ActionItem("Fast Clean", tag="[3.6s]", on_select=lambda: display.force_clean(fast=True)),
+        ActionItem("Reset Default", tag="[3.6s]", on_select=reset_all_defaults),
         # Page 3: Expert Speed & Voltage
         speed_item,
         polish_item,
@@ -817,12 +873,13 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         ActionItem("QR Preview", tag="[QR]", on_select=show_qr_preview),
         ActionItem("Speed Bench", tag="[Ms]", on_select=lambda: run_speed_benchmark(display)),
         ActionItem("Ghost Stress", tag="[Run]", on_select=lambda: run_ghost_stress(display)),
-        ActionItem("Full 20s Clear", tag="[OTP]", on_select=lambda: display.force_clean(fast=False)),
+        ActionItem("Full Clear", tag="[20s]", on_select=lambda: display.force_clean(fast=False)),
         # Page 7: Exit
         ActionItem("Sleep & Exit", tag="[Quit]", on_select=on_exit),
     ]
     menu = Menu(display, items=items, title="e-Paper LAB")
     menu_ref[0] = menu
+    sync_timing_display()
     return menu
 
 

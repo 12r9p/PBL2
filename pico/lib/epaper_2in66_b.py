@@ -316,6 +316,30 @@ def build_polish_lut(swap_polarity=False, white_frames=18, black_frames=6,
     return bytes(lut)
 
 
+_FR_HZ = (10.0, 20.0, 30.0, 42.0, 55.0, 82.0, 100.0, 125.0)
+
+
+def lut_duration_ms(lut):
+    """Calculate exact SSD1680 waveform duration in milliseconds from a 159-byte LUT."""
+    total_s = 0.0
+    for group in range(12):
+        base = 60 + group * 7
+        tp_a = lut[base]
+        tp_b = lut[base + 1]
+        sr_ab = lut[base + 2]
+        tp_c = lut[base + 3]
+        tp_d = lut[base + 4]
+        sr_cd = lut[base + 5]
+        rp = lut[base + 6]
+        frames = ((tp_a + tp_b) * (sr_ab + 1) + (tp_c + tp_d) * (sr_cd + 1)) * (rp + 1)
+        if frames == 0:
+            continue
+        fr_byte = lut[144 + (group >> 1)]
+        fr_code = (fr_byte >> (4 if (group & 1) == 0 else 0)) & 0x07
+        total_s += frames / _FR_HZ[fr_code]
+    return int(total_s * 1000.0 + 0.5)
+
+
 WF_PARTIAL_2IN66 = build_partial_lut()
 
 _viper_erases_baked = None
@@ -457,6 +481,8 @@ class EPD_2in66_B:
         self._pending_polish_stage = 0
         self._polish_stage = 0
         self.last_partial_kind = partial_profile
+        self.last_update_ms = 0
+        self._pending_start_ms = 0
 
         preset = SPEED_PRESETS.get(speed_preset, SPEED_PRESETS["turbo260"])
         self.speed_preset = speed_preset if speed_preset in SPEED_PRESETS else "turbo260"
@@ -599,6 +625,20 @@ class EPD_2in66_B:
         if vgh is not None:
             self.vgh = int(vgh) & 0xFF
         self._rebuild_all_luts()
+
+    def estimate_partial_ms(self):
+        """Return estimated active partial refresh duration (ms) for current LUT."""
+        lut = self.lut_fresh if self.adaptive_partial else self.lut
+        return lut_duration_ms(lut)
+
+    def estimate_polish_ms(self):
+        """Return (pass1_ms, total_polish_ms) for current polish_max_passes setting."""
+        n = self.polish_max_passes
+        if n <= 0:
+            return (0, 0)
+        p1 = lut_duration_ms(self.lut_polish)
+        p2 = lut_duration_ms(self.lut_polish2) if n > 1 else 0
+        return (p1, p1 + p2 * (n - 1))
 
     def set_frame_rate(self, fr_code):
         """Override main frame rate code (0x4..0x7, or None for preset default)."""
@@ -1066,6 +1106,9 @@ class EPD_2in66_B:
         self._pending_partial = None
         self._pending_is_polish = False
         self._pending_polish_stage = 0
+        if self._pending_start_ms:
+            self.last_update_ms = utime.ticks_diff(utime.ticks_ms(), self._pending_start_ms)
+            self._pending_start_ms = 0
 
         if is_polish:
             self._last_partial_rect = (x0, y0, x1, y1)
@@ -1183,6 +1226,7 @@ class EPD_2in66_B:
         self._pending_partial = (x0, y0, x1, y1)
         self._pending_is_polish = True
         self._pending_polish_stage = stage
+        self._pending_start_ms = utime.ticks_ms()
         return True
 
     def polish(self, pass_num=None):
@@ -1256,6 +1300,7 @@ class EPD_2in66_B:
         self.send_command(0x20)
         self._pending_partial = (x0, y0, x1, y1)
         self._pending_is_polish = False
+        self._pending_start_ms = utime.ticks_ms()
         return True
 
     def power_off_analog(self):

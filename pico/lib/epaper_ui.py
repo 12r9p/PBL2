@@ -307,6 +307,14 @@ class Display:
         self.wait_idle()
         self.epd.set_border(mode)
 
+    def estimate_timing_ms(self):
+        """Return (active_ms, polish_passes, polish_total_ms) for current settings."""
+        if self.mode == MODE_QUALITY:
+            return (20000, 0, 0)
+        act_ms = self.epd.estimate_partial_ms()
+        _, pol_ms = self.epd.estimate_polish_ms()
+        return (act_ms, self.polish_passes, pol_ms)
+
     def reset_defaults(self):
         """Restore default mode, theme, speed preset, voltages, border, and 5x polish."""
         self.wait_idle()
@@ -1044,7 +1052,7 @@ class Menu:
             self._draw_round_rect(rx, y, rw, self.POP_ROW_H)
             fb.fill_rect(rx + 2, y + 3, 3, self.POP_ROW_H - 6, COLOR_BLACK)
         self._draw_radio(rx + 12, y + 7, is_cur)
-        fb.text(item.options[opt_idx][:11], rx + 22, y + 4, COLOR_BLACK)
+        fb.text(item.options[opt_idx][:12], rx + 22, y + 4, COLOR_BLACK)
 
     def _draw_popup(self):
         fb = self.display.canvas
@@ -1223,6 +1231,7 @@ class Menu:
                 epoch_before = self.display._content_epoch
                 mode_before = self.display.mode
                 theme_before = self.display.theme
+                footer_before = self.footer
                 callback()
                 if not self.visible or (
                     self.display._content_epoch != epoch_before
@@ -1234,6 +1243,8 @@ class Menu:
                     return True
                 if self.display.mode != mode_before or self.display.theme != theme_before:
                     dirty = (0, 0, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT)
+                elif self.footer != footer_before:
+                    dirty = _union_rect(dirty, (0, 132, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT - 132))
 
         if dirty is not None and self.visible:
             if async_update and self.display.mode == MODE_FAST:
