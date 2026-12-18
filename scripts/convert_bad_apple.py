@@ -211,15 +211,22 @@ def find_mpremote() -> tuple[list[str], dict[str, str]]:
 
 
 def copy_to_pico(bin_path: Path) -> None:
+    import time
+
     cmd, env = find_mpremote()
-    # Remove any old bad_apple.bin first so LittleFS does not run out of space during overwrite!
-    subprocess.run(
-        cmd + ["connect", "auto", "exec", "import os\ntry:\n os.remove('bad_apple.bin')\nexcept OSError:\n pass"],
-        cwd=ROOT,
-        env=env,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
+    # Wait briefly if Pico is still re-enumerating USB right after a reset
+    for attempt in range(5):
+        rm = subprocess.run(
+            cmd + ["connect", "auto", "exec", "import os\ntry:\n os.remove('bad_apple.bin')\nexcept OSError:\n pass"],
+            cwd=ROOT,
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if rm.returncode == 0:
+            break
+        if attempt < 4:
+            time.sleep(1.0)
     print(f"Copying {bin_path.name} ({bin_path.stat().st_size / 1024.0:.1f} KB) to Pico (:bad_apple.bin)...", flush=True)
     res = subprocess.run(
         cmd + ["connect", "auto", "fs", "cp", str(bin_path), ":bad_apple.bin"],
