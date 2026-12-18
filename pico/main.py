@@ -29,17 +29,28 @@ DEVICE_TOKEN_FILE = getattr(config, "DEVICE_TOKEN_FILE", "device_token.txt")
 TELEMETRY_INTERVAL_MS = 10000
 
 
-def connect_wifi(timeout_s=30):
+def start_wifi_async():
+    """Start Wi-Fi association non-blockingly without stalling boot or UI input."""
     if not config.WIFI_SSID:
+        return None
+    try:
+        wlan = network.WLAN(network.STA_IF)
+        wlan.active(True)
+        if not wlan.isconnected():
+            wlan.connect(config.WIFI_SSID, config.WIFI_PASSWORD)
+        return wlan
+    except Exception as exc:
+        print("Wi-Fi start failed:", exc)
+        return None
+
+
+def is_wifi_connected(wlan):
+    if wlan is None:
         return False
-    wlan = network.WLAN(network.STA_IF)
-    wlan.active(True)
-    if not wlan.isconnected():
-        wlan.connect(config.WIFI_SSID, config.WIFI_PASSWORD)
-        start = time.ticks_ms()
-        while not wlan.isconnected() and time.ticks_diff(time.ticks_ms(), start) < timeout_s * 1000:
-            time.sleep_ms(250)
-    return wlan.isconnected()
+    try:
+        return bool(wlan.isconnected())
+    except Exception:
+        return False
 
 
 def https_json(method, path, payload=None, token=None):
@@ -64,7 +75,7 @@ def https_json(method, path, payload=None, token=None):
         raise ValueError("WORKER_URL has an invalid host or port")
     address = socket.getaddrinfo(host, port)[0][-1]
     raw = socket.socket()
-    raw.settimeout(12)
+    raw.settimeout(5)
     try:
         raw.connect(address)
         if scheme == "https":
@@ -227,13 +238,11 @@ def main():
     display = Display(mode=MODE_FAST)
     inputs = ButtonInput()
 
-    # Connect Wi-Fi BEFORE the first display flush so we don't waste a 20s initial
-    # full clear on a temporary "Connecting..." splash screen.
-    wifi_ok = connect_wifi()
-    print("Wi-Fi connected:", wifi_ok)
-
     state = {
-        "token": "",
+        "wlan": None,
+        "wifi_ok": False,
+        "net_initialized": False,
+        "token": load_device_token(),
         "claim_url": "",
         "paired": False,
         "last_message_updated": "",
@@ -270,6 +279,20 @@ def main():
                 force_full=force_full,
                 clean=clean,
             )
+        elif not state["wifi_ok"]:
+            if not config.WIFI_SSID:
+                offline_msg = "pico/.env にWi-Fi設定を記入して書き込んでください。オフラインでも設定メニューを操作できます。"
+            else:
+                offline_msg = "Wi-Fiに接続できていません。接続を待機しています（オフラインでもメニュー操作できます）。"
+            display.show_teacher_board(
+                "Wi-Fi未接続",
+                offline_msg,
+                footer="決定:再確認  矢印:メニュー",
+                force_full=force_full,
+                clean=clean,
+            )
+        elif not state["paired"] and state["claim_url"]:
+            draw_pairing(display, state["claim_url"])
         else:
             display.show_text(
                 "端末接続済み",
@@ -281,82 +304,9 @@ def main():
         state["home_entered_ms"] = time.ticks_ms()
         state["home_needs_full_clean"] = not force_full
 
-    def fetch_message():
-        if not (wifi_ok and state["token"]):
-            show_home(clean=False)
-            return
-        try:
-            prev = state["last_message_updated"]
-            state["last_message_updated"] = poll_display_message(
-                display, state["token"], prev, cache=state["last_msg"]
-            )
-            state["last_message_poll"] = time.ticks_ms()
-            if state["last_message_updated"] != prev:
-                nav.close()
-                state["screen"] = "home"
-                state["home_entered_ms"] = time.ticks_ms()
-                state["home_needs_full_clean"] = True
-                trigger_alert_border()
-            elif not nav.visible:
-                show_home(clean=False)
-        except Exception as exc:
-            print("Worker request failed:", exc)
-            nav.close()
-            state["screen"] = "overlay"
-            display.show_text("通信エラー", [str(exc)[:34]], footer="左/決定: 戻る")
-
-    def get_system_info():
-        wlan = network.WLAN(network.STA_IF)
-        if wlan.isconnected():
-            ip = wlan.ifconfig()[0] if hasattr(wlan, "ifconfig") else "?"
-            rssi = wlan.status("rssi")
-            return [
-                "Wi-Fi: {} ({}dBm)".format(ip, rssi),
-                "登録状態: {}".format("ペアリング済み" if state["paired"] else "未登録"),
-            ]
-        return ["Wi-Fi: 未接続", "登録状態: {}".format("ペアリング済み" if state["paired"] else "未登録")]
-
-    def show_status():
-        ui_state["show_info"]()
-
-    def repair_qr():
-        clear_alert_border()
-        nav.close()
-        if not wifi_ok:
-            state["screen"] = "overlay"
-            display.show_text("QR再ペアリング", ["Wi-Fiに接続されていません"], footer="左/決定: 戻る")
-            return
-        try:
-            remove_device_token()
-            state["token"], state["claim_url"] = request_pairing()
-            state["paired"] = False
-            state["screen"] = "home"
-            draw_pairing(display, state["claim_url"], "新しいQRを発行")
-        except Exception as exc:
-            print("Re-pair failed:", exc)
-            state["screen"] = "overlay"
-            display.show_text("再ペアリング失敗", [str(exc)[:34]], footer="左/決定: 戻る")
-
-    nav, ui_state = create_product_ui(
-        display,
-        inputs=inputs,
-        callbacks={
-            "boot_ms": boot_ms,
-            "on_home": lambda: show_home(clean=False),
-            "on_sync": fetch_message,
-            "on_status": show_status,
-            "on_repair_qr": repair_qr,
-            "get_system_info": get_system_info,
-        },
-    )
-
-    if not wifi_ok:
-        display.show_text(
-            "Wi-Fi設定が必要です",
-            ["pico/.env にSSIDとパスワードを設定", "copy_to_pico.py を実行してください"],
-            footer="矢印キー: メニューを開く",
-        )
-    else:
+    def sync_worker_on_connect():
+        """Run once when Wi-Fi becomes available (non-fatal on any error)."""
+        state["net_initialized"] = True
         try:
             ntptime.settime()
         except Exception as ntp_exc:
@@ -381,33 +331,165 @@ def main():
                         state["screen"] = "home"
                         state["home_entered_ms"] = time.ticks_ms()
                         state["home_needs_full_clean"] = True
-                    else:
+                    elif not nav.visible:
                         show_home(clean=False)
                 except Exception as init_msg_exc:
                     print("Initial message fetch failed:", init_msg_exc)
-                    show_home(clean=False)
-            else:
+                    if not nav.visible:
+                        show_home(clean=False)
+            elif not nav.visible:
                 draw_pairing(display, state["claim_url"])
         except Exception as exc:
             print("Worker setup failed:", exc)
             state["token"] = load_device_token()
-            display.show_text(
-                "サーバー接続エラー",
-                [str(exc)[:34], "Wi-Fi / ca.pem を確認してください"],
-                footer="矢印キー: メニューを開く",
+            if not nav.visible:
+                show_home(clean=False)
+
+    def fetch_message():
+        state["wifi_ok"] = is_wifi_connected(state["wlan"])
+        if not state["wifi_ok"]:
+            # Kick a non-blocking reconnect attempt and stay responsive on Home
+            if state["wlan"] is None:
+                state["wlan"] = start_wifi_async()
+            show_home(clean=False)
+            return
+        if not state["net_initialized"]:
+            sync_worker_on_connect()
+            return
+        if not state["token"]:
+            show_home(clean=False)
+            return
+        try:
+            prev = state["last_message_updated"]
+            state["last_message_updated"] = poll_display_message(
+                display, state["token"], prev, cache=state["last_msg"]
             )
+            state["last_message_poll"] = time.ticks_ms()
+            if state["last_message_updated"] != prev:
+                nav.close()
+                state["screen"] = "home"
+                state["home_entered_ms"] = time.ticks_ms()
+                state["home_needs_full_clean"] = True
+                trigger_alert_border()
+            elif not nav.visible:
+                show_home(clean=False)
+        except Exception as exc:
+            print("Worker request failed:", exc)
+            nav.close()
+            state["screen"] = "overlay"
+            display.show_text("通信エラー", [str(exc)[:34]], footer="左/決定: 戻る")
+
+    def get_system_info():
+        wlan = state["wlan"]
+        if is_wifi_connected(wlan):
+            ip = wlan.ifconfig()[0] if hasattr(wlan, "ifconfig") else "?"
+            rssi = wlan.status("rssi")
+            return [
+                "Wi-Fi: {} ({}dBm)".format(ip, rssi),
+                "登録状態: {}".format("ペアリング済み" if state["paired"] else "未登録"),
+            ]
+        return ["Wi-Fi: 未接続", "登録状態: {}".format("ペアリング済み" if state["paired"] else "未登録")]
+
+    def show_status():
+        ui_state["show_info"]()
+
+    def repair_qr():
+        clear_alert_border()
+        nav.close()
+        if not is_wifi_connected(state["wlan"]):
+            state["screen"] = "overlay"
+            display.show_text("QR再ペアリング", ["Wi-Fiに接続されていません"], footer="左/決定: 戻る")
+            return
+        try:
+            remove_device_token()
+            state["token"], state["claim_url"] = request_pairing()
+            state["paired"] = False
+            state["screen"] = "home"
+            draw_pairing(display, state["claim_url"], "新しいQRを発行")
+        except Exception as exc:
+            print("Re-pair failed:", exc)
+            state["screen"] = "overlay"
+            display.show_text("再ペアリング失敗", [str(exc)[:34]], footer="左/決定: 戻る")
+
+    # 1. Load saved settings (rotation, theme, speed, LED, etc.) BEFORE drawing logo
+    nav, ui_state = create_product_ui(
+        display,
+        inputs=inputs,
+        callbacks={
+            "boot_ms": boot_ms,
+            "on_home": lambda: show_home(clean=False),
+            "on_sync": fetch_message,
+            "on_status": show_status,
+            "on_repair_qr": repair_qr,
+            "get_system_info": get_system_info,
+        },
+    )
+
+    # 2. Kick off non-blocking Wi-Fi association in background, then show boot logo immediately
+    state["wlan"] = start_wifi_async()
+    display.show_boot_logo(
+        title="教員メッセージボード",
+        subtitle="Pico e-Paper Cloud",
+        status="起動しています...",
+        fast_boot=True,
+    )
+
+    # Brief responsive pause on boot logo (~1.2s; any button press skips immediately)
+    logo_start = time.ticks_ms()
+    early_keys = []
+    while time.ticks_diff(time.ticks_ms(), logo_start) < 1200:
+        early_keys = inputs.poll()
+        if early_keys:
+            break
+        display.tick()
+        time.sleep_ms(10)
+
+    # 3. Proceed directly to Home without ever blocking on Wi-Fi!
+    state["wifi_ok"] = is_wifi_connected(state["wlan"])
+    print("Wi-Fi connected:", state["wifi_ok"])
+    if state["wifi_ok"]:
+        sync_worker_on_connect()
+    else:
+        show_home(clean=False)
 
     last_send = time.ticks_ms()
     last_pair_check = time.ticks_ms()
     last_pair_refresh = time.ticks_ms()
     last_pair_attempt = time.ticks_ms()
+    last_wifi_retry = time.ticks_ms()
     state["last_message_poll"] = time.ticks_ms()
-    print("Device state: wifi={}, token={}, paired={}".format(wifi_ok, bool(state["token"]), state["paired"]))
+    print("Device state: wifi={}, token={}, paired={}".format(state["wifi_ok"], bool(state["token"]), state["paired"]))
 
     try:
         while True:
             now = time.ticks_ms()
-            if wifi_ok and not state["token"] and time.ticks_diff(now, last_pair_attempt) >= 10000:
+
+            # Non-blocking Wi-Fi status monitor (never blocks UI or menu navigation)
+            now_wifi = is_wifi_connected(state["wlan"])
+            if now_wifi != state["wifi_ok"]:
+                state["wifi_ok"] = now_wifi
+                print("Wi-Fi state changed:", now_wifi)
+                if now_wifi and not nav.visible:
+                    sync_worker_on_connect()
+                elif not now_wifi:
+                    state["net_initialized"] = False
+                    if state["screen"] == "home" and not nav.visible:
+                        show_home(clean=False)
+            elif (
+                not now_wifi
+                and config.WIFI_SSID
+                and not nav.visible
+                and time.ticks_diff(now, last_wifi_retry) >= 15000
+            ):
+                last_wifi_retry = now
+                state["wlan"] = start_wifi_async()
+
+            if (
+                state["wifi_ok"]
+                and not nav.visible
+                and not state["token"]
+                and time.ticks_diff(now, last_pair_attempt) >= 10000
+            ):
                 last_pair_attempt = now
                 try:
                     print("Pairing request started")
@@ -419,7 +501,8 @@ def main():
                 except Exception as exc:
                     print("Pairing request failed:", exc)
 
-            keys = inputs.poll()
+            keys = early_keys if early_keys else inputs.poll()
+            early_keys = []
             if keys:
                 state["last_input_ms"] = time.ticks_ms()
                 normalized = ["CENTER" if k == "BOOTSEL" else k for k in keys]
@@ -435,14 +518,10 @@ def main():
                         if nav.depth > 0:
                             state["screen"] = "menu"
                             nav.reshow(clean=True)
-                        elif state["paired"]:
-                            show_home(clean=False)
-                        elif state["claim_url"]:
-                            draw_pairing(display, state["claim_url"])
                         else:
                             show_home(clean=False)
-                elif not state["paired"]:
-                    if "CENTER" in normalized and wifi_ok and state["token"]:
+                elif state["wifi_ok"] and not state["paired"] and state["claim_url"]:
+                    if "CENTER" in normalized and state["token"]:
                         try:
                             state["claim_url"] = refresh_pairing(state["token"])
                             last_pair_refresh = time.ticks_ms()
@@ -455,7 +534,7 @@ def main():
                         state["screen"] = "menu"
                         nav.open(clean=False, reset_cursor=True)
                 else:
-                    # Level 0: Home / Message Board
+                    # Level 0: Home / Message Board (works identically online or offline!)
                     if "CENTER" in normalized:
                         if state["alert_active"]:
                             clear_alert_border()
@@ -470,8 +549,8 @@ def main():
             clean_s = ui_state["cfg"].get("home_full_clean_s", 60)
             if (
                 clean_s > 0
-                and state["paired"]
                 and state["screen"] == "home"
+                and not nav.visible
                 and state["home_needs_full_clean"]
                 and not display.is_busy()
                 and time.ticks_diff(time.ticks_ms(), state["home_entered_ms"]) >= clean_s * 1000
@@ -483,8 +562,8 @@ def main():
             auto_s = ui_state["cfg"].get("auto_sleep_s", 0)
             if (
                 auto_s > 0
-                and state["paired"]
                 and state["screen"] == "home"
+                and not nav.visible
                 and not display.is_busy()
                 and time.ticks_diff(time.ticks_ms(), state["last_input_ms"]) >= auto_s * 1000
             ):
@@ -494,7 +573,13 @@ def main():
             display.tick()
 
             now = time.ticks_ms()
-            if wifi_ok and state["token"] and not state["paired"] and time.ticks_diff(now, last_pair_check) > 10000:
+            if (
+                state["wifi_ok"]
+                and not nav.visible
+                and state["token"]
+                and not state["paired"]
+                and time.ticks_diff(now, last_pair_check) > 10000
+            ):
                 last_pair_check = now
                 try:
                     pair_state = https_json("GET", "/api/device/pair/status", token=state["token"])
@@ -518,7 +603,7 @@ def main():
 
             poll_ms = max(5000, int(ui_state["cfg"].get("poll_s", 5)) * 1000)
             if (
-                wifi_ok
+                state["wifi_ok"]
                 and state["token"]
                 and state["paired"]
                 and not nav.visible
@@ -540,13 +625,18 @@ def main():
                 except Exception as exc:
                     print("Message polling failed:", exc)
 
-            if wifi_ok and state["token"] and time.ticks_diff(now, last_send) > TELEMETRY_INTERVAL_MS:
+            if (
+                state["wifi_ok"]
+                and not nav.visible
+                and state["token"]
+                and time.ticks_diff(now, last_send) > TELEMETRY_INTERVAL_MS
+            ):
                 try:
                     print("Telemetry update started")
                     https_json("POST", "/api/device/telemetry", {
                         "uptime_s": time.ticks_ms() // 1000,
                         "buttons": inputs.raw_states(),
-                        "rssi": network.WLAN(network.STA_IF).status("rssi"),
+                        "rssi": state["wlan"].status("rssi") if state["wlan"] is not None else 0,
                     }, token=state["token"])
                 except Exception as exc:
                     print("Telemetry failed:", exc)

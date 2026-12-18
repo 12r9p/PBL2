@@ -647,12 +647,12 @@ class Display:
         self._partial_count += 1
         self._last_activity_ms = time.ticks_ms()
 
-    def fast_clear(self):
-        """Run a ~3.8s B/W equalize + deep white wipe (ideal before big screen switches)."""
+    def fast_clear(self, allow_cold=False):
+        """Run a ~3.6s B/W equalize + deep white wipe (ideal before big screen switches)."""
         self.wait_idle()
         self._pending_dirty = None
         self._render_dirty = False
-        self.epd.fast_white_wipe()
+        self.epd.fast_white_wipe(allow_cold=allow_cold)
         self._partial_count = 0
         self._last_activity_ms = time.ticks_ms()
 
@@ -759,6 +759,41 @@ class Display:
     # -----------------------------------------------------------------------
     # High-level screen helpers (used directly from main.py)
     # -----------------------------------------------------------------------
+
+    def show_boot_logo(
+        self,
+        title="教員メッセージボード",
+        subtitle="Pico e-Paper Cloud",
+        status="起動しています...",
+        fast_boot=True,
+    ):
+        """Render a clean startup splash logo (~4s with fast_boot, zero 20s stall)."""
+        self.clear_canvas()
+        fb = self.canvas
+        # Outer double-line card frame
+        fb.rect(8, 8, self.width - 16, self.height - 16, COLOR_BLACK)
+        fb.rect(11, 11, self.width - 22, self.height - 22, COLOR_BLACK)
+
+        # Mini e-paper icon badge centered at top
+        bx = (self.width - 36) // 2
+        fb.rect(bx, 22, 36, 22, COLOR_BLACK)
+        fb.fill_rect(bx + 3, 25, 30, 5, COLOR_BLACK)
+        fb.hline(bx + 4, 34, 24, COLOR_BLACK)
+        fb.hline(bx + 4, 38, 18, COLOR_BLACK)
+
+        # Centered Japanese title, English subtitle, and status line
+        tw = text_width(title)
+        draw_text(fb, title, max(16, (self.width - tw) // 2), 56, COLOR_BLACK)
+        sw = text_width(subtitle)
+        draw_text(fb, subtitle, max(16, (self.width - sw) // 2), 78, COLOR_BLACK)
+        for dx in range(44, self.width - 44, 3):
+            fb.pixel(dx, 99, COLOR_BLACK)
+        stw = text_width(status)
+        draw_text(fb, status, max(16, (self.width - stw) // 2), 110, COLOR_BLACK)
+
+        if fast_boot and self.mode == MODE_FAST:
+            self.fast_clear(allow_cold=True)
+        self.flush()
 
     def show_text(self, title, lines=(), footer=None, accent_red=False, force_full=False, clean=False):
         """Render a clean titled text screen (renders canvas BEFORE wipe for zero blank pause)."""

@@ -1401,18 +1401,22 @@ class EPD_2in66_B:
         else:
             buf[:] = bytes([v]) * len(buf)
 
-    def fast_white_wipe(self):
+    def fast_white_wipe(self, allow_cold=False):
         """Official-style ~3.6s blinking B/W reset (W->B->W->B->W->B->Deep-W) with zero dead wait.
 
         Breaks stubborn microcapsule particle clumping like the 20s OTP reset while
         keeping analog rails warm so the very next screen draws immediately after white!
-        Falls back to full 20s Clear(0xff, 0xff) only if red ink is on screen.
+        Falls back to full 20s Clear(0xff, 0xff) only if red ink is on screen (or cold boot
+        unless allow_cold=True).
         """
         if self._pending_partial is not None:
             self.finish_partial(wait=True)
-        if not self._has_full_frame or self.red_plane_visible:
+        if (not self._has_full_frame and not allow_cold) or self.red_plane_visible:
             self.Clear(0xFF, 0xFF)
             return
+        if not self._has_full_frame:
+            self._has_full_frame = True
+            self.red_plane_visible = False
 
         frame_bytes = self.height * (self.width // 8)
         all_black = bytes([0x00]) * frame_bytes
