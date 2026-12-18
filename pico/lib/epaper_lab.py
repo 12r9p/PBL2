@@ -637,7 +637,7 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         print("Theme ->", val)
 
     speed_item = ChoiceItem("Speed", ["Ultra", "Turbo260", "Balanced", "Crisp", "Quality"], value="Turbo260", on_change=on_speed)
-    polish_item = ChoiceItem("Auto Polish", ["OFF", "1x", "2x", "3x", "4x", "5x"], value="2x", on_change=on_polish)
+    polish_item = ChoiceItem("Auto Polish", ["OFF", "1x", "2x", "3x", "4x", "5x"], value="5x", on_change=on_polish)
     vcom_item = ChoiceItem("VCOM 0x2C", list(VCOM_MAP.keys()), value="-0.90V(24)", on_change=on_vcom)
     source_v_item = ChoiceItem("Source V", list(SOURCE_V_MAP.keys()), value="15.0V Std", on_change=on_source_v)
     fr_item = ChoiceItem("Frame rate", list(FR_MAP.keys()), value="Auto", on_change=on_fr)
@@ -764,7 +764,7 @@ def create_lab_menu(display, inputs=None, on_exit=None):
     def reset_all_defaults():
         display.reset_defaults()
         speed_item.value = "Turbo260"
-        polish_item.value = "2x"
+        polish_item.value = "5x"
         vcom_item.value = "-0.90V(24)"
         source_v_item.value = "15.0V Std"
         fr_item.value = "Auto"
@@ -831,7 +831,7 @@ def run_lab(display=None, inputs=None):
     own_display = display is None
     own_inputs = inputs is None
     if own_display:
-        display = Display(mode=MODE_FAST, speed_preset="turbo260", polish_passes=2)
+        display = Display(mode=MODE_FAST, speed_preset="turbo260", polish_passes=5)
     if own_inputs:
         inputs = ButtonInput(enable_serial=True)
 

@@ -82,21 +82,21 @@ PARTIAL_PROFILES = {
     "clean":  (5, 2, 10, 42, 22, 7, 2, 4, 0x6, 0x4),  # crisp black & bright white (~1.15s)
     "fast":   (4, 2,  8, 34, 20, 6, 2, 4, 0x6, 0x4),  # strong erase for baked pixels (~0.85s)
     "turbo":  (4, 1,  6, 28, 18, 6, 2, 3, 0x6, 0x4),  # balanced sub-second (~0.68s)
-    "fresh":  (3, 1,  3, 26, 22, 7, 0, 4, 0x7, 0x5),  # balanced partial (~0.40s, keep_black=0 -> 0% stationary red creep)
-    "snap":   (2, 1,  5, 21, 17, 5, 0, 3, 0x7, 0x6),  # fast ~0.34s active UI (reset=5 & keep_black=0 -> zero red!)
-    "hyper":  (3, 1,  4, 24, 15, 5, 0, 3, 0x7, 0x5),  # ~0.38s light partial
-    "ultra":  (0, 0,  0, 16, 16, 5, 0, 2, 0x7, 0x7),  # extreme A2-style ~0.18s max speed @ FR=7 (125Hz, dark on frame 1)
+    "fresh":  (3, 1,  3, 26, 24, 8, 0, 4, 0x7, 0x5),  # balanced partial (~0.40s, dark +1, LUT0/LUT3=0V)
+    "snap":   (2, 1,  5, 21, 20, 7, 0, 3, 0x7, 0x6),  # fast ~0.35s active UI (dark +1 baked in, zero red!)
+    "hyper":  (3, 1,  4, 24, 17, 6, 0, 3, 0x7, 0x5),  # ~0.38s light partial
+    "ultra":  (0, 0,  0, 16, 17, 5, 0, 2, 0x7, 0x7),  # extreme A2-style ~0.18s max speed @ FR=7 (125Hz)
     "deep":   (6, 2, 14, 56, 24, 8, 3, 5, 0x6, 0x4),  # strongest erase (~1.5s)
     "simple": (0, 0,  0, 40, 22, 6, 0, 3, 0x4, 0x4),  # single-pulse + white clean
 }
 
 # Paired speed presets: (fresh_profile, p1_white, p1_black, p2_white, p2_black, polish_fr)
-# Note: Pass 2 is pure white-scrub (p2_black=0) so black pixels never drift reddish!
+# Note: Passes 2..5 are pure white-scrub (p2_black=0) so black pixels never drift reddish!
 SPEED_PRESETS = {
-    "ultra":    ("ultra", 14, 5, 14, 0, 0x7),  # ~180ms max-speed A2 nav @ FR7 + ~125ms polish
-    "turbo260": ("snap",  14, 5, 14, 0, 0x6),  # ~330ms nav + P1(w+b) + P2(white-only), zero red
-    "balanced": ("fresh", 16, 5, 14, 0, 0x5),  # ~400ms nav + P1(w+b) + P2(white-only), B1 depth
-    "crisp":    ("turbo", 14, 4, 14, 0, 0x5),  # ~650ms nav + white-focused polish
+    "ultra":    ("ultra", 14, 6, 14, 0, 0x7),  # ~184ms max-speed A2 nav @ FR7 + ~128ms polish
+    "turbo260": ("snap",  14, 7, 14, 0, 0x6),  # ~350ms Dark+1 nav + P1(w+b) + P2..5(white-only)
+    "balanced": ("fresh", 16, 6, 14, 0, 0x5),  # ~400ms nav + P1(w+b) + P2..5(white-only)
+    "crisp":    ("turbo", 14, 5, 14, 0, 0x5),  # ~650ms nav + white-focused polish
 }
 
 
@@ -104,6 +104,7 @@ def build_partial_lut(swap_polarity=False, profile="clean",
                       shake_frames=None, shake_pairs=None,
                       reset_frames=None, white_frames=None, black_frames=None,
                       finish_black=None, keep_black=None, keep_white=None,
+                      static_white_clean=False,
                       frames=None, repeats=None, frame_rate_code=None,
                       vgh=0x17, vsh1=0x41, vsh2=0xB0, vsl=0x32, vcom=0x24):
     """Build a 159-byte SSD1680 differential B/W partial LUT tuned for 3-color panels.
@@ -222,9 +223,11 @@ def build_partial_lut(swap_polarity=False, profile="clean",
         l2_a = c_black if fb_frames >= cuts[0] else 0
         l2_b = c_black if t1 > 0 and fb_frames >= cuts[1] else 0
         l2_c = c_black if t2 > 0 and fb_frames >= cuts[2] else 0
-        l3_a = l1_a
-        l3_b = l1_b
-        l3_c = l1_c
+        # Keep LUT3 (unchanged white->white) at 0V by default so stationary 1px black text
+        # is never washed out by lateral -15V fringing from neighboring unchanged white!
+        l3_a = l1_a if static_white_clean else 0
+        l3_b = l1_b if static_white_clean else 0
+        l3_c = l1_c if static_white_clean else 0
         set_group(
             3,
             pack_phases(l1_a, l1_b, l1_c, 0),
@@ -421,7 +424,7 @@ class EPD_2in66_B:
                  vsl=0x32, vcom=0x24, speed_preset="turbo260",
                  polish_white_frames=None, polish_black_frames=None,
                  polish2_white_frames=None, polish2_black_frames=None,
-                 polish_max_passes=2, border="hiz"):
+                 polish_max_passes=5, static_resharpen_every=4, border="hiz"):
         self.reset_pin = Pin(RST_PIN, Pin.OUT)
 
         self.busy_pin = Pin(BUSY_PIN, Pin.IN, Pin.PULL_UP)
@@ -442,6 +445,10 @@ class EPD_2in66_B:
         self.border_mode = border if border in _BORDER_CODES else "hiz"
         self.border_code = _BORDER_CODES[self.border_mode]
         self.polish_max_passes = max(0, min(5, int(polish_max_passes)))
+        self.static_resharpen_every = max(0, int(static_resharpen_every))
+        # Per-8px-row activity counter: tracks how many partial updates touched a band
+        # so stationary 1px black text gets a gentle +15V re-sharpen ONLY every N updates.
+        self._band_activity = bytearray((self.height + 7) // 8)
 
         self._analog_warm = False
         self._loaded_lut = None
@@ -699,13 +706,13 @@ class EPD_2in66_B:
             self.border_code = 0x80
 
     def reset_defaults(self):
-        """Restore factory-tuned speed preset, voltages, clean white border, and 2-stage polish."""
+        """Restore factory-tuned Dark+1 speed preset, voltages, clean white border, and 5x polish."""
         self.vgh = 0x17
         self.vsh1 = 0x41
         self.vsh2 = 0xB0
         self.vsl = 0x32
         self.vcom = 0x24
-        self.polish_max_passes = 2
+        self.polish_max_passes = 5
         self.apply_speed_preset("turbo260")
         if self._has_full_frame and self.border_mode != "hiz":
             self.drive_border("white")
@@ -967,7 +974,7 @@ class EPD_2in66_B:
         self._polish_fr = int(frame_rate_code) & 0x07
         self._rebuild_all_luts()
 
-    def _write_plane_xor(self, command, source, mask, x0, y0, x1, y1):
+    def _write_plane_xor(self, command, source, mask, x0, y0, x1, y1, resharpen_bands=None):
         bytes_per_row = self.width // 8
         start_byte = x0 // 8
         row_bytes = (x1 - x0) // 8
@@ -976,19 +983,38 @@ class EPD_2in66_B:
         self.send_command(command)
 
         total = (y1 - y0) * row_bytes
-        if _viper_pack_rect_xor is not None:
+        if resharpen_bands is None and _viper_pack_rect_xor is not None:
             _viper_pack_rect_xor(source, mask, self._tx_buf, bytes_per_row, start_byte, row_bytes, y0, y1)
             self.send_data1(self._tx_mv[:total])
             return
 
         payload = self._tx_buf
         out_index = 0
-        for row in range(y0, y1):
-            offset = row * bytes_per_row + start_byte
-            for col in range(row_bytes):
-                idx = offset + col
-                payload[out_index] = source[idx] ^ mask[idx]
-                out_index += 1
+        if resharpen_bands is None:
+            for row in range(y0, y1):
+                offset = row * bytes_per_row + start_byte
+                for col in range(row_bytes):
+                    idx = offset + col
+                    payload[out_index] = source[idx] ^ mask[idx]
+                    out_index += 1
+        else:
+            # In heavily-active bands, also flip stationary BLACK bits (~source[idx]) in 0x26
+            # so they hit LUT2 (+15V) ONCE during Polish Pass 1 to stay razor-sharp!
+            for row in range(y0, y1):
+                offset = row * bytes_per_row + start_byte
+                resharpen = resharpen_bands[row >> 3]
+                if resharpen:
+                    for col in range(row_bytes):
+                        idx = offset + col
+                        s = source[idx]
+                        m = mask[idx] | ((~s) & 0xFF)
+                        payload[out_index] = s ^ m
+                        out_index += 1
+                else:
+                    for col in range(row_bytes):
+                        idx = offset + col
+                        payload[out_index] = source[idx] ^ mask[idx]
+                        out_index += 1
         self.send_data1(self._tx_mv[:total])
 
     def _clear_unpolished_rect(self, x0, y0, x1, y1):
@@ -1081,6 +1107,13 @@ class EPD_2in66_B:
                         any_changed = 1
         if any_changed:
             self._expand_unpolished_rect(x0, y0, x1, y1)
+            if self.static_resharpen_every > 0:
+                b0 = y0 >> 3
+                b1 = min(len(self._band_activity), ((y1 + 7) >> 3))
+                for b in range(b0, b1):
+                    v = self._band_activity[b]
+                    if v < 250:
+                        self._band_activity[b] = v + 1
             if self.polish_max_passes > 0:
                 self._polish_stage = 1
         self._last_partial_rect = (x0, y0, x1, y1)
@@ -1118,7 +1151,28 @@ class EPD_2in66_B:
                     self._write_plane(0x26, self._displayed_black, px0, py0, px1, py1, invert=False)
                     self._write_plane(0x24, self._displayed_black, px0, py0, px1, py1, invert=False)
 
-        self._write_plane_xor(0x26, self._displayed_black, self._unpolished_mask, x0, y0, x1, y1)
+        # On Pass 1 only, gently re-sharpen stationary 1px black text in heavily-active bands
+        resharpen_flags = None
+        if stage == 1 and self.static_resharpen_every > 0:
+            b0 = y0 >> 3
+            b1 = min(len(self._band_activity), ((y1 + 7) >> 3))
+            thresh = self.static_resharpen_every
+            need_any = False
+            for b in range(b0, b1):
+                if self._band_activity[b] >= thresh:
+                    need_any = True
+                    break
+            if need_any:
+                resharpen_flags = bytearray(len(self._band_activity))
+                for b in range(b0, b1):
+                    if self._band_activity[b] >= thresh:
+                        resharpen_flags[b] = 1
+                        self._band_activity[b] = 0
+
+        self._write_plane_xor(
+            0x26, self._displayed_black, self._unpolished_mask, x0, y0, x1, y1,
+            resharpen_bands=resharpen_flags,
+        )
         self._write_plane(0x24, self._displayed_black, x0, y0, x1, y1, invert=False)
 
         option = _UPDATE_PARTIAL_KEEP_ANALOG if self.keep_analog_in_partial else _UPDATE_PARTIAL_MODE2
@@ -1376,6 +1430,7 @@ class EPD_2in66_B:
         self._fill_buf(self._displayed_black, 0xFF)
         self._fill_buf(self._full_baked_black, 0x00)
         self._fill_buf(self._unpolished_mask, 0x00)
+        self._fill_buf(self._band_activity, 0x00)
         self._unpolished_rect = None
         self._last_partial_rect = (0, 0, self.width, self.height)
         self._polish_stage = 0
@@ -1407,6 +1462,7 @@ class EPD_2in66_B:
         self._fill_buf(self._displayed_black, fill_black)
         self._fill_buf(self._full_baked_black, baked_fill)
         self._fill_buf(self._unpolished_mask, 0x00)
+        self._fill_buf(self._band_activity, 0x00)
         self._unpolished_rect = None
         self._polish_stage = 0
         self._has_full_frame = True

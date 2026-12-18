@@ -200,7 +200,7 @@ class Display:
         keep_analog=True,
         idle_power_off_ms=3000,
         auto_polish=True,
-        polish_passes=2,
+        polish_passes=5,
         polish_delay_ms=40,
         polish2_delay_ms=70,
         speed_preset="turbo260",
@@ -308,12 +308,12 @@ class Display:
         self.epd.set_border(mode)
 
     def reset_defaults(self):
-        """Restore default mode, theme, speed preset, voltages, border, and 2-stage polish."""
+        """Restore default mode, theme, speed preset, voltages, border, and 5x polish."""
         self.wait_idle()
         self.mode = MODE_FAST
         self.theme = THEME_LIGHT
         self.full_refresh_every = 0
-        self.polish_passes = 2
+        self.polish_passes = 5
         self.auto_polish = True
         self.epd.reset_defaults()
 
