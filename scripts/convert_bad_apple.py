@@ -70,7 +70,7 @@ def packbits_encode(data: bytes) -> bytes:
 
 
 def gray_to_mono_hlsb(gray: bytes, threshold: int = 128, invert: bool = False) -> bytes:
-    """Pack 296x152 8-bit grayscale bytes into 5624-byte MONO_HLSB (bit 0 = leftmost, 1 = white)."""
+    """Pack 296x152 8-bit grayscale bytes into 5624-byte MicroPython MONO_HLSB (bit 7 = leftmost, 1 = white)."""
     out = bytearray(FRAME_BYTES)
     idx = 0
     for byte_i in range(FRAME_BYTES):
@@ -80,7 +80,7 @@ def gray_to_mono_hlsb(gray: bytes, threshold: int = 128, invert: bool = False) -
             if invert:
                 is_white = not is_white
             if is_white:
-                val |= (1 << bit)
+                val |= (0x80 >> bit)
             idx += 1
         out[byte_i] = val
     return bytes(out)
