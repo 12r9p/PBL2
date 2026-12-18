@@ -1,0 +1,1043 @@
+"""High-level landscape UI & display library for Waveshare Pico-ePaper-2.66-B.
+
+Hides SSD1680 partial waveforms, baked-vs-fresh adaptive LUT switching,
+keep-analog rail management, white-start ghosting prevention, 90-degree Viper
+framebuffer rotation, async non-blocking partial refreshes, hardware IRQ input
+queuing, and low-ghosting light-mode UI widgets (paged menus, right-side radio
+popups, toggle switches, text/QR/bitmap screens).
+
+Example::
+
+    from epaper_ui import Display, ButtonInput, Menu, ActionItem, ChoiceItem, ToggleItem
+
+    display = Display()  # light mode, fast adaptive partial, white-start enabled
+    inputs = ButtonInput()
+
+    menu = Menu(
+        display,
+        title="MENU",
+        items=[
+            ActionItem("Get message", tag="[Get]", on_select=fetch_msg),
+            ChoiceItem("Refresh mode", ["FAST", "Quality"], value="FAST", on_change=set_mode),
+            ToggleItem("Status LED", value=True, on_change=set_led),
+        ],
+    )
+    menu.show()
+
+    while True:
+        keys = inputs.poll()
+        if keys:
+            menu.handle_keys(keys)
+        display.tick()
+"""
+
+import framebuf
+import machine
+try:
+    import utime as time
+except ImportError:
+    import time
+try:
+    import micropython
+except ImportError:
+    micropython = None
+try:
+    import rp2
+except ImportError:
+    rp2 = None
+try:
+    import ubinascii as binascii
+except ImportError:
+    import binascii
+
+from epaper_2in66_b import EPD_2in66_B
+
+LANDSCAPE_WIDTH = 296
+LANDSCAPE_HEIGHT = 152
+
+COLOR_BLACK = 0x00
+COLOR_WHITE = 0xFF
+
+MODE_FAST = "fast"
+MODE_QUALITY = "quality"
+
+THEME_LIGHT = "light"
+THEME_DARK = "dark"
+
+DEFAULT_BUTTON_PINS = {
+    "UP": 14,
+    "DOWN": 15,
+    "LEFT": 16,
+    "RIGHT": 17,
+    "CENTER": 18,
+}
+
+
+# ---------------------------------------------------------------------------
+# Fast 90-degree landscape (296x152) -> physical portrait (152x296) rotation
+# ---------------------------------------------------------------------------
+
+def _detect_bit_order():
+    probe = bytearray([0xFF])
+    fb = framebuf.FrameBuffer(probe, 8, 1, framebuf.MONO_HLSB)
+    fb.pixel(0, 0, 0)
+    if probe[0] == 0x7F:
+        return "msb"
+    if probe[0] == 0xFE:
+        return "lsb"
+    return "py"
+
+
+_BIT_ORDER = _detect_bit_order()
+_rotate_rect_viper = None
+
+if micropython is not None and _BIT_ORDER == "lsb":
+    @micropython.viper
+    def _rotate_rect_viper(src: ptr8, dst: ptr8, x0: int, y0: int, x1: int, y1: int, invert_out: int):
+        # src: 296x152 (37 bytes/row), dst: 152x296 (19 bytes/row), bit 0 = leftmost
+        for y in range(y0, y1):
+            src_row = y * 37
+            tx = 151 - y
+            dst_col = tx >> 3
+            dst_mask = 1 << (tx & 7)
+            dst_inv = 0xFF ^ dst_mask
+            for x in range(x0, x1):
+                src_bit = 1 if (src[src_row + (x >> 3)] & (1 << (x & 7))) else 0
+                dst_idx = x * 19 + dst_col
+                if src_bit ^ invert_out:
+                    dst[dst_idx] = dst[dst_idx] | dst_mask
+                else:
+                    dst[dst_idx] = dst[dst_idx] & dst_inv
+elif micropython is not None and _BIT_ORDER == "msb":
+    @micropython.viper
+    def _rotate_rect_viper(src: ptr8, dst: ptr8, x0: int, y0: int, x1: int, y1: int, invert_out: int):
+        # src: 296x152 (37 bytes/row), dst: 152x296 (19 bytes/row), bit 7 = leftmost
+        for y in range(y0, y1):
+            src_row = y * 37
+            tx = 151 - y
+            dst_col = tx >> 3
+            dst_mask = 0x80 >> (tx & 7)
+            dst_inv = 0xFF ^ dst_mask
+            for x in range(x0, x1):
+                src_bit = 1 if (src[src_row + (x >> 3)] & (0x80 >> (x & 7))) else 0
+                dst_idx = x * 19 + dst_col
+                if src_bit ^ invert_out:
+                    dst[dst_idx] = dst[dst_idx] | dst_mask
+                else:
+                    dst[dst_idx] = dst[dst_idx] & dst_inv
+
+
+def _union_rect(a, b):
+    if a is None:
+        return b
+    if b is None:
+        return a
+    x0 = min(a[0], b[0])
+    y0 = min(a[1], b[1])
+    x1 = max(a[0] + a[2], b[0] + b[2])
+    y1 = max(a[1] + a[3], b[1] + b[3])
+    return (x0, y0, x1 - x0, y1 - y0)
+
+
+def _clamp_rect(rect):
+    if rect is None:
+        return (0, 0, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT)
+    x0 = max(0, int(rect[0]))
+    y0 = max(0, int(rect[1]))
+    x1 = min(LANDSCAPE_WIDTH, int(rect[0] + rect[2]))
+    y1 = min(LANDSCAPE_HEIGHT, int(rect[1] + rect[3]))
+    if x0 >= x1 or y0 >= y1:
+        return None
+    return (x0, y0, x1 - x0, y1 - y0)
+
+
+def _buffer_has_ink(buf):
+    for value in buf:
+        if value != 0xFF:
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Display: high-level landscape 296x152 display manager
+# ---------------------------------------------------------------------------
+
+class Display:
+    """High-level landscape (296x152) abstraction over EPD_2in66_B.
+
+    Callers draw in standard landscape coordinates (0..295, 0..151) or use
+    built-in helpers (show_text, show_qr, show_bitmap) and Menu without ever
+    managing LUTs, rotation, baked pixels, or analog rails.
+    """
+
+    def __init__(
+        self,
+        epd=None,
+        mode=MODE_FAST,
+        theme=THEME_LIGHT,
+        white_start=True,
+        full_refresh_every=15,
+        keep_analog=True,
+        idle_power_off_ms=3000,
+        baked_profile="fast",
+        fresh_profile="fresh",
+        vcom=0x24,
+    ):
+        self.width = LANDSCAPE_WIDTH
+        self.height = LANDSCAPE_HEIGHT
+        self.mode = mode if mode in (MODE_FAST, MODE_QUALITY) else MODE_FAST
+        self.theme = theme if theme in (THEME_LIGHT, THEME_DARK) else THEME_LIGHT
+        self.white_start = bool(white_start)
+        self.full_refresh_every = max(0, int(full_refresh_every))
+        self.keep_analog = bool(keep_analog)
+        self.idle_power_off_ms = max(500, int(idle_power_off_ms))
+
+        if epd is None:
+            self.epd = EPD_2in66_B(
+                partial_profile=baked_profile,
+                keep_analog_in_partial=self.keep_analog,
+                adaptive_partial=True,
+                baked_erase_profile=baked_profile,
+                fresh_partial_profile=fresh_profile,
+                vcom=vcom,
+            )
+        else:
+            self.epd = epd
+            self.epd.keep_analog_in_partial = self.keep_analog
+            self.epd.adaptive_partial = True
+
+        # Display manages periodic clean refreshes (via white_start when enabled)
+        # so the low-level driver does not silently bake black pixels mid-session.
+        self.epd.partial_full_refresh_limit = 0
+
+        frame_bytes = self.width * self.height // 8
+        self.black_buf = bytearray(frame_bytes)
+        self.red_buf = bytearray(frame_bytes)
+        self.canvas = framebuf.FrameBuffer(self.black_buf, self.width, self.height, framebuf.MONO_HLSB)
+        self.red = framebuf.FrameBuffer(self.red_buf, self.width, self.height, framebuf.MONO_HLSB)
+        self.clear_canvas()
+
+        self._partial_count = 0
+        self._pending_dirty = None
+        self._pending_render_fn = None
+        self._render_dirty = False
+        self._last_activity_ms = time.ticks_ms()
+        self._content_epoch = 0
+
+    def set_mode(self, mode):
+        if mode not in (MODE_FAST, MODE_QUALITY):
+            raise ValueError("mode must be 'fast' or 'quality'")
+        self.mode = mode
+
+    def set_theme(self, theme):
+        if theme not in (THEME_LIGHT, THEME_DARK):
+            raise ValueError("theme must be 'light' or 'dark'")
+        self.theme = theme
+
+    def clear_canvas(self):
+        """Fill both black and red landscape canvases with white (blank)."""
+        self.canvas.fill(COLOR_WHITE)
+        self.red.fill(COLOR_WHITE)
+
+    def _rotate_plane_to_epd(self, src_buf, src_fb, dst_buf, dst_fb, rect, invert_out=0):
+        x0, y0, w, h = rect
+        x1 = x0 + w
+        y1 = y0 + h
+        if _rotate_rect_viper is not None:
+            _rotate_rect_viper(src_buf, dst_buf, x0, y0, x1, y1, invert_out)
+            return
+        for y in range(y0, y1):
+            tx = LANDSCAPE_HEIGHT - 1 - y
+            for x in range(x0, x1):
+                val = src_fb.pixel(x, y)
+                dst_fb.pixel(tx, x, (1 - val) if invert_out else val)
+
+    def _sync_black(self, rect):
+        inv = 1 if self.theme == THEME_DARK else 0
+        self._rotate_plane_to_epd(
+            self.black_buf, self.canvas, self.epd.buffer_black, self.epd.imageblack, rect, inv
+        )
+
+    def _sync_red(self, rect):
+        self._rotate_plane_to_epd(
+            self.red_buf, self.red, self.epd.buffer_red, self.epd.imagered, rect, 0
+        )
+
+    def wait_idle(self):
+        """Wait until any in-flight non-blocking partial refresh finishes."""
+        if self.epd._pending_partial is not None:
+            self.epd.finish_partial(wait=True)
+
+    def is_busy(self):
+        return self.epd._pending_partial is not None or self.epd.is_busy()
+
+    def _needs_clean_baseline(self):
+        if not self.epd._has_full_frame:
+            return True
+        if self.epd.red_plane_visible:
+            return True
+        if self.full_refresh_every and self._partial_count >= self.full_refresh_every:
+            return True
+        return False
+
+    def flush(self, rect=None, force_full=False, async_update=False, _internal=False):
+        """Push the landscape canvas (or a sub-rectangle) to the e-Paper panel.
+
+        Automatically chooses fast B/W partial refresh (~0.4s) or 3-color full
+        refresh based on display.mode, red plane contents, and clean-refresh policy.
+        """
+        if not _internal:
+            self._pending_dirty = None
+            self._pending_render_fn = None
+            self._render_dirty = False
+            self._content_epoch += 1
+
+        self.wait_idle()
+        full_rect = (0, 0, self.width, self.height)
+        has_red = _buffer_has_ink(self.red_buf)
+
+        if force_full or self.mode == MODE_QUALITY or has_red:
+            self._sync_black(full_rect)
+            if has_red:
+                self._sync_red(full_rect)
+            else:
+                self.epd.imagered.fill(COLOR_WHITE)
+            self.epd.display()
+            self._partial_count = 0
+            self._last_activity_ms = time.ticks_ms()
+            return
+
+        # Fast B/W mode
+        if self._needs_clean_baseline():
+            if self.white_start:
+                # Full clean to pure white (zero baked-black pixels), then crisp [FRESH] draw
+                self.epd.Clear(0xFF, 0xFF)
+                self._sync_black(full_rect)
+                self.epd.display_partial(0, 0, self.epd.width, self.epd.height)
+                self._partial_count = 0
+                self._last_activity_ms = time.ticks_ms()
+                return
+            self._sync_black(full_rect)
+            self.epd.imagered.fill(COLOR_WHITE)
+            self.epd.display()
+            self._partial_count = 0
+            self._last_activity_ms = time.ticks_ms()
+            return
+
+        target = _clamp_rect(rect)
+        if target is None:
+            return
+        lx, ly, lw, lh = target
+        self._sync_black(target)
+
+        phys_x = LANDSCAPE_HEIGHT - (ly + lh)
+        phys_y = lx
+        phys_w = lh
+        phys_h = lw
+
+        if async_update:
+            self.epd.start_partial(phys_x, phys_y, phys_w, phys_h)
+        else:
+            self.epd.display_partial(phys_x, phys_y, phys_w, phys_h)
+        self._partial_count += 1
+        self._last_activity_ms = time.ticks_ms()
+
+    def force_clean(self):
+        """Force a full clean refresh and re-render the current landscape canvas."""
+        self.wait_idle()
+        self._pending_dirty = None
+        self._render_dirty = False
+        has_red = _buffer_has_ink(self.red_buf)
+        full_rect = (0, 0, self.width, self.height)
+        if self.mode == MODE_FAST and self.white_start and not has_red:
+            self.epd.Clear(0xFF, 0xFF)
+            self._sync_black(full_rect)
+            self.epd.display_partial(0, 0, self.epd.width, self.epd.height)
+            self._partial_count = 0
+            self._last_activity_ms = time.ticks_ms()
+            return
+        self.flush(force_full=True, _internal=True)
+
+    def request_partial(self, rect=None, render_fn=None):
+        """Queue a non-blocking partial update to be coalesced and driven by tick()."""
+        target = _clamp_rect(rect)
+        if target is None:
+            return
+        self._pending_dirty = _union_rect(self._pending_dirty, target)
+        if render_fn is not None:
+            self._pending_render_fn = render_fn
+        self._render_dirty = True
+        self._last_activity_ms = time.ticks_ms()
+
+    def tick(self):
+        """Service non-blocking partial refreshes and idle analog power-down.
+
+        Call this periodically from the main loop (e.g. every 5-20 ms).
+        """
+        # 1. Draw the next frame into the back-buffer canvas while SSD1680 is busy
+        if self._pending_dirty is not None and self._render_dirty:
+            if self._pending_render_fn is not None:
+                self._pending_render_fn()
+            self._render_dirty = False
+
+        # 2. Commit a completed in-flight partial refresh once BUSY drops
+        if self.epd._pending_partial is not None and not self.epd.is_busy():
+            self.epd.finish_partial(wait=False)
+            self._last_activity_ms = time.ticks_ms()
+
+        # 3. Kick the next queued partial update the instant the panel is idle
+        if self._pending_dirty is not None and self.epd._pending_partial is None and not self.epd.is_busy():
+            rect = self._pending_dirty
+            self._pending_dirty = None
+            self.flush(rect=rect, async_update=True, _internal=True)
+            return
+
+        # 4. Safely power down analog rails after burst inactivity
+        if (
+            self.keep_analog
+            and self.epd._pending_partial is None
+            and self.epd._analog_warm
+            and time.ticks_diff(time.ticks_ms(), self._last_activity_ms) >= self.idle_power_off_ms
+        ):
+            self.epd.power_off_analog()
+
+    def sleep(self):
+        """Flush pending work, power down analog rails, and enter deep sleep."""
+        self.wait_idle()
+        self.epd.sleep()
+
+    # -----------------------------------------------------------------------
+    # High-level screen helpers (used directly from main.py)
+    # -----------------------------------------------------------------------
+
+    def show_text(self, title, lines=(), footer=None, accent_red=False, force_full=False):
+        """Render a clean titled text screen."""
+        self.clear_canvas()
+        use_red_title = accent_red or (self.mode == MODE_QUALITY)
+        title_plane = self.red if use_red_title else self.canvas
+        title_plane.text(str(title)[:35], 6, 10, COLOR_BLACK)
+        self.canvas.hline(6, 28, self.width - 12, COLOR_BLACK)
+
+        max_lines = 5 if footer else 6
+        for idx, line in enumerate(lines[:max_lines]):
+            self.canvas.text(str(line)[:35], 6, 40 + idx * 18, COLOR_BLACK)
+
+        if footer:
+            self.canvas.hline(6, 132, self.width - 12, COLOR_BLACK)
+            self.canvas.text(str(footer)[:35], 6, 139, COLOR_BLACK)
+
+        self.flush(force_full=force_full)
+
+    def show_qr(self, title, payload, lines=(), accent_red=False, force_full=False):
+        """Render a landscape QR screen with title and helper text on the left."""
+        from uQR import ERROR_CORRECT_M, QRCode
+
+        self.clear_canvas()
+        use_red_title = accent_red or (self.mode == MODE_QUALITY)
+        title_plane = self.red if use_red_title else self.canvas
+        title_plane.text(str(title)[:16], 6, 10, COLOR_BLACK)
+        self.canvas.hline(6, 28, 128, COLOR_BLACK)
+        for idx, line in enumerate(lines[:5]):
+            self.canvas.text(str(line)[:16], 6, 42 + idx * 18, COLOR_BLACK)
+
+        qr = QRCode(error_correction=ERROR_CORRECT_M, border=4)
+        qr.add_data(payload)
+        matrix = qr.get_matrix()
+        scale = max(1, min(3, 144 // len(matrix)))
+        qr_size = len(matrix) * scale
+        qr_x = self.width - qr_size - 4
+        qr_y = (self.height - qr_size) // 2
+        for y, row in enumerate(matrix):
+            for x, dark in enumerate(row):
+                if dark:
+                    self.canvas.fill_rect(qr_x + x * scale, qr_y + y * scale, scale, scale, COLOR_BLACK)
+
+        self.flush(force_full=force_full)
+
+    def show_bitmap(self, black_data, red_data=None, force_full=False):
+        """Render pre-rendered landscape bitmaps (raw bytes or base64 strings)."""
+        if isinstance(black_data, str):
+            black_bytes = binascii.a2b_base64(black_data)
+        else:
+            black_bytes = black_data
+        expected = self.width * self.height // 8
+        if len(black_bytes) != expected:
+            raise ValueError("Invalid black bitmap size")
+        self.black_buf[:] = black_bytes
+
+        if red_data is None:
+            self.red.fill(COLOR_WHITE)
+        else:
+            if isinstance(red_data, str):
+                red_bytes = binascii.a2b_base64(red_data)
+            else:
+                red_bytes = red_data
+            if len(red_bytes) != expected:
+                raise ValueError("Invalid red bitmap size")
+            self.red_buf[:] = red_bytes
+
+        self.flush(force_full=force_full)
+
+
+# ---------------------------------------------------------------------------
+# ButtonInput: Hardware GPIO IRQ ring-buffer + BOOTSEL (with polling fallback)
+# ---------------------------------------------------------------------------
+
+class ButtonInput:
+    """Non-blocking button input manager using hardware GPIO falling-edge IRQs.
+
+    On Raspberry Pi Pico / Pico W, hardware IRQs capture every button press into
+    a zero-allocation ring buffer even while the e-Paper panel is refreshing,
+    without spawning Core 1 threads (keeping Wi-Fi CYW43 and rp2.bootsel_button()
+    100% XIP-flash safe). Falls back cleanly to edge-detect polling in the
+    desktop simulator where Pin.irq is absent.
+    """
+
+    def __init__(
+        self,
+        pins=None,
+        enable_bootsel=True,
+        use_irq=True,
+        debounce_ms=160,
+        led_pin="LED",
+    ):
+        pin_map = DEFAULT_BUTTON_PINS if pins is None else pins
+        self.buttons = {
+            name: machine.Pin(pin, machine.Pin.IN, machine.Pin.PULL_UP)
+            for name, pin in pin_map.items()
+        }
+        self._names = list(self.buttons.keys())
+        self.led = machine.Pin(led_pin, machine.Pin.OUT) if led_pin is not None else None
+        self._debounce_ms = max(20, int(debounce_ms))
+        self._bootsel_enabled = bool(enable_bootsel) and rp2 is not None and hasattr(rp2, "bootsel_button")
+        self._prev_state = {name: 1 for name in self.buttons}
+        self._prev_bootsel = False
+        self._last_bootsel_ms = time.ticks_ms()
+
+        self._ring = bytearray(32)
+        self._head = 0
+        self._tail = 0
+        self._last_irq_ms = [time.ticks_ms() for _ in self._names]
+        self._soft_queue = []
+        self.irq_enabled = False
+
+        if use_irq and hasattr(machine.Pin, "IRQ_FALLING"):
+            all_attached = True
+            for idx, name in enumerate(self._names):
+                pin = self.buttons[name]
+                if not hasattr(pin, "irq"):
+                    all_attached = False
+                    break
+                pin.irq(trigger=machine.Pin.IRQ_FALLING, handler=self._make_irq_handler(idx))
+            self.irq_enabled = all_attached
+
+    def _make_irq_handler(self, idx):
+        def _handler(_pin):
+            now = time.ticks_ms()
+            if time.ticks_diff(now, self._last_irq_ms[idx]) < self._debounce_ms:
+                return
+            self._last_irq_ms[idx] = now
+            nxt = (self._head + 1) & 31
+            if nxt != self._tail:
+                self._ring[self._head] = idx
+                self._head = nxt
+        return _handler
+
+    def _toggle_led(self):
+        if self.led is not None:
+            try:
+                self.led.toggle()
+            except Exception:
+                pass
+
+    def _check_bootsel(self, events):
+        if not self._bootsel_enabled:
+            return
+        now = time.ticks_ms()
+        if time.ticks_diff(now, self._last_bootsel_ms) < 50:
+            return
+        self._last_bootsel_ms = now
+        try:
+            pressed = bool(rp2.bootsel_button())
+        except Exception:
+            self._bootsel_enabled = False
+            return
+        if pressed and not self._prev_bootsel:
+            self._toggle_led()
+            events.append("BOOTSEL")
+        self._prev_bootsel = pressed
+
+    def _poll_gpio_edges(self, events):
+        for name, pin in self.buttons.items():
+            val = pin.value()
+            if val == 0 and self._prev_state[name] == 1:
+                time.sleep_ms(18)
+                if pin.value() == 0:
+                    self._toggle_led()
+                    events.append(name)
+            self._prev_state[name] = val
+
+    def poll(self):
+        """Return all queued button press events (non-blocking list of names)."""
+        events = []
+        if self._soft_queue:
+            events.extend(self._soft_queue)
+            self._soft_queue[:] = []
+
+        if self.irq_enabled:
+            while self._tail != self._head:
+                idx = self._ring[self._tail]
+                self._tail = (self._tail + 1) & 31
+                self._toggle_led()
+                events.append(self._names[idx])
+        else:
+            self._poll_gpio_edges(events)
+
+        self._check_bootsel(events)
+        return events
+
+    def read(self):
+        """Return the next queued button name, or None if no press is waiting."""
+        events = self.poll()
+        if not events:
+            return None
+        if len(events) > 1:
+            self._soft_queue.extend(events[1:])
+        return events[0]
+
+    def raw_states(self):
+        """Return current raw pin levels (0=pressed, 1=released) for telemetry."""
+        return {name: pin.value() for name, pin in self.buttons.items()}
+
+    def stop(self):
+        """Detach hardware GPIO IRQs cleanly."""
+        if self.irq_enabled:
+            for pin in self.buttons.values():
+                try:
+                    pin.irq(handler=None)
+                except Exception:
+                    pass
+            self.irq_enabled = False
+
+
+# ---------------------------------------------------------------------------
+# Low-ghosting Light-mode Menu Widgets (Paged list + right-side radio popup)
+# ---------------------------------------------------------------------------
+
+class ActionItem:
+    """Menu row that runs a callback when CENTER is pressed."""
+
+    kind = "action"
+
+    def __init__(self, label, on_select=None, tag="[Open]"):
+        self.label = str(label)
+        self.on_select = on_select
+        self.tag = str(tag)
+
+
+class ToggleItem:
+    """Menu row with a pill toggle switch (flips immediately on CENTER)."""
+
+    kind = "toggle"
+
+    def __init__(self, label, value=False, on_change=None):
+        self.label = str(label)
+        self.value = bool(value)
+        self.on_change = on_change
+
+
+class ChoiceItem:
+    """Menu row that opens a right-side radio popup window to pick an option."""
+
+    kind = "choice"
+
+    def __init__(self, label, options, value=None, index=0, on_change=None):
+        self.label = str(label)
+        self.options = [str(opt) for opt in options]
+        if not self.options:
+            raise ValueError("ChoiceItem requires at least one option")
+        if value is not None and str(value) in self.options:
+            self.index = self.options.index(str(value))
+        else:
+            self.index = max(0, min(len(self.options) - 1, int(index)))
+        self.on_change = on_change
+
+    @property
+    def value(self):
+        return self.options[self.index]
+
+    @value.setter
+    def value(self, val):
+        sval = str(val)
+        if sval in self.options:
+            self.index = self.options.index(sval)
+
+
+class Menu:
+    """Low-ghosting paged menu with a right-side radio popup window.
+
+    Designed for fast B/W partial refresh on 2.66-inch e-Paper:
+    - Fixed black-on-white text slots (no inverted black bar over text)
+    - Rounded thin focus frame + narrow left pill indicator
+    - Automatic 4-row pagination (no scrolling ghost trails)
+    - Right-side popup window with dotted shadow for ChoiceItem rows
+    - Automatic input coalescing when fed via handle_keys(inputs.poll())
+    """
+
+    PAGE_SIZE = 4
+    LIST_TOP = 26
+    ROW_STEP = 26
+    ROW_H = 22
+    ROW_X = 8
+    ROW_W = 280
+
+    POP_X = 160
+    POP_Y = 14
+    POP_W = 130
+    POP_H = 124
+    POP_SHADOW = 3
+    POP_ROW_TOP = POP_Y + 23
+    POP_ROW_STEP = 17
+    POP_ROW_H = 15
+
+    def __init__(self, display, items, title="MENU", footer=None):
+        self.display = display
+        self.items = list(items)
+        self.title = str(title)
+        self.footer = footer
+        self.page = 0
+        self.row_in_page = 0
+        self.popup_open = False
+        self.popup_cursor = 0
+        self.visible = False
+
+    def total_pages(self):
+        return max(1, (len(self.items) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
+
+    def selected_index(self):
+        if not self.items:
+            return 0
+        return min(len(self.items) - 1, self.page * self.PAGE_SIZE + self.row_in_page)
+
+    def selected_item(self):
+        if not self.items:
+            return None
+        return self.items[self.selected_index()]
+
+    # -- Drawing primitives (always black-on-white light style) --
+
+    def _draw_dotted_hline(self, x, y, w):
+        fb = self.display.canvas
+        for dx in range(0, w, 3):
+            fb.pixel(x + dx, y, COLOR_BLACK)
+
+    def _draw_round_rect(self, x, y, w, h):
+        fb = self.display.canvas
+        fb.hline(x + 1, y, w - 2, COLOR_BLACK)
+        fb.hline(x + 1, y + h - 1, w - 2, COLOR_BLACK)
+        fb.vline(x, y + 1, h - 2, COLOR_BLACK)
+        fb.vline(x + w - 1, y + 1, h - 2, COLOR_BLACK)
+
+    def _draw_radio(self, cx, cy, checked):
+        fb = self.display.canvas
+        fb.fill_rect(cx - 4, cy - 4, 9, 9, COLOR_WHITE)
+        fb.hline(cx - 2, cy - 4, 5, COLOR_BLACK)
+        fb.hline(cx - 2, cy + 4, 5, COLOR_BLACK)
+        fb.vline(cx - 4, cy - 2, 5, COLOR_BLACK)
+        fb.vline(cx + 4, cy - 2, 5, COLOR_BLACK)
+        fb.pixel(cx - 3, cy - 3, COLOR_BLACK)
+        fb.pixel(cx + 3, cy - 3, COLOR_BLACK)
+        fb.pixel(cx - 3, cy + 3, COLOR_BLACK)
+        fb.pixel(cx + 3, cy + 3, COLOR_BLACK)
+        if checked:
+            fb.fill_rect(cx - 2, cy - 2, 5, 5, COLOR_BLACK)
+
+    def _draw_toggle(self, x, y, on):
+        fb = self.display.canvas
+        self._draw_round_rect(x, y, 34, 12)
+        if on:
+            fb.fill_rect(x + 20, y + 2, 11, 8, COLOR_BLACK)
+            fb.text("1", x + 6, y + 2, COLOR_BLACK)
+        else:
+            fb.rect(x + 3, y + 2, 11, 8, COLOR_BLACK)
+            fb.text("0", x + 20, y + 2, COLOR_BLACK)
+
+    def _draw_header(self):
+        fb = self.display.canvas
+        fb.fill_rect(0, 0, LANDSCAPE_WIDTH, 21, COLOR_WHITE)
+        title_plane = self.display.red if self.display.mode == MODE_QUALITY else fb
+        title_plane.text(self.title[:22], 8, 7, COLOR_BLACK)
+        if self.total_pages() > 1:
+            pg_text = "Page {}/{}".format(self.page + 1, self.total_pages())
+            fb.text(pg_text, LANDSCAPE_WIDTH - 8 - len(pg_text) * 8, 7, COLOR_BLACK)
+        else:
+            mode_tag = "FAST" if self.display.mode == MODE_FAST else "QUAL"
+            fb.text(mode_tag, LANDSCAPE_WIDTH - 8 - len(mode_tag) * 8, 7, COLOR_BLACK)
+        fb.hline(6, 21, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
+
+    def _draw_main_row(self, slot):
+        fb = self.display.canvas
+        item_idx = self.page * self.PAGE_SIZE + slot
+        y = self.LIST_TOP + slot * self.ROW_STEP
+        is_sel = (slot == self.row_in_page) and (item_idx < len(self.items))
+
+        fb.fill_rect(self.ROW_X, y, self.ROW_W, self.ROW_STEP, COLOR_WHITE)
+        if item_idx >= len(self.items):
+            return
+        item = self.items[item_idx]
+
+        if is_sel:
+            self._draw_round_rect(self.ROW_X, y, self.ROW_W, self.ROW_H)
+            fb.fill_rect(self.ROW_X + 2, y + 3, 4, self.ROW_H - 6, COLOR_BLACK)
+            fb.text(">", self.ROW_X + 10, y + 7, COLOR_BLACK)
+        elif slot < self.PAGE_SIZE - 1:
+            self._draw_dotted_hline(self.ROW_X + 6, y + self.ROW_H + 2, self.ROW_W - 12)
+
+        fb.text(item.label[:20], self.ROW_X + 22, y + 7, COLOR_BLACK)
+
+        if item.kind == "toggle":
+            self._draw_toggle(self.ROW_X + self.ROW_W - 42, y + 5, item.value)
+        elif item.kind == "choice":
+            val = item.value + " >"
+            fb.text(val, self.ROW_X + self.ROW_W - 8 - len(val) * 8, y + 7, COLOR_BLACK)
+        else:
+            val = item.tag
+            if val:
+                fb.text(val, self.ROW_X + self.ROW_W - 8 - len(val) * 8, y + 7, COLOR_BLACK)
+
+    def _draw_footer(self):
+        fb = self.display.canvas
+        fb.hline(6, 132, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
+        fb.fill_rect(0, 134, LANDSCAPE_WIDTH, 18, COLOR_WHITE)
+        if self.footer is not None:
+            hint = str(self.footer)
+        elif self.total_pages() > 1:
+            hint = "U/D:Sel L/R:Pg CTR:OK"
+        else:
+            hint = "UP/DOWN:Sel  CTR:Open"
+        fb.text(hint[:30], 8, 140, COLOR_BLACK)
+
+        pages = self.total_pages()
+        if pages > 1:
+            px = LANDSCAPE_WIDTH - 8 - pages * 14
+            for p in range(pages):
+                if p == self.page:
+                    fb.fill_rect(px + p * 14, 141, 10, 6, COLOR_BLACK)
+                else:
+                    fb.rect(px + p * 14, 141, 10, 6, COLOR_BLACK)
+
+    def _draw_popup_row(self, opt_idx):
+        fb = self.display.canvas
+        item = self.selected_item()
+        y = self.POP_ROW_TOP + opt_idx * self.POP_ROW_STEP
+        is_sel = opt_idx == self.popup_cursor
+        is_cur = opt_idx == item.index
+        rx = self.POP_X + 6
+        rw = self.POP_W - 12
+
+        fb.fill_rect(rx, y, rw, self.POP_ROW_H, COLOR_WHITE)
+        if is_sel:
+            self._draw_round_rect(rx, y, rw, self.POP_ROW_H)
+            fb.fill_rect(rx + 2, y + 3, 3, self.POP_ROW_H - 6, COLOR_BLACK)
+        self._draw_radio(rx + 12, y + 7, is_cur)
+        fb.text(item.options[opt_idx][:11], rx + 22, y + 4, COLOR_BLACK)
+
+    def _draw_popup(self):
+        fb = self.display.canvas
+        item = self.selected_item()
+        px, py, pw, ph, sh = self.POP_X, self.POP_Y, self.POP_W, self.POP_H, self.POP_SHADOW
+        fb.fill_rect(px - 3, py, pw + sh + 3, ph + sh, COLOR_WHITE)
+
+        # Dotted shadow (zero heavy-black ghosting when dismissed)
+        for sx in range(px + sh, px + pw + sh, 2):
+            for sy in range(py + ph, py + ph + sh):
+                if (sx + sy) % 2 == 0:
+                    fb.pixel(sx, sy, COLOR_BLACK)
+        for sy in range(py + sh, py + ph, 2):
+            for sx in range(px + pw, px + pw + sh):
+                if (sx + sy) % 2 == 0:
+                    fb.pixel(sx, sy, COLOR_BLACK)
+
+        fb.fill_rect(px, py, pw, ph, COLOR_WHITE)
+        self._draw_round_rect(px, py, pw, ph)
+        fb.rect(px + 2, py + 2, pw - 4, ph - 4, COLOR_BLACK)
+        fb.text(item.label[:14], px + 8, py + 7, COLOR_BLACK)
+        fb.hline(px + 6, py + 18, pw - 12, COLOR_BLACK)
+
+        for idx in range(min(5, len(item.options))):
+            self._draw_popup_row(idx)
+
+        self._draw_dotted_hline(px + 6, py + ph - 16, pw - 12)
+        fb.text("CTR:OK L:Back", px + 12, py + ph - 12, COLOR_BLACK)
+
+    def _render_canvas(self):
+        self.display.clear_canvas()
+        self._draw_header()
+        for slot in range(self.PAGE_SIZE):
+            self._draw_main_row(slot)
+        self._draw_footer()
+        if self.popup_open:
+            self._draw_popup()
+
+    # -- Public control API --
+
+    def show(self, force_full=False):
+        """Render the menu onto the display and mark it visible."""
+        self.visible = True
+        self._render_canvas()
+        self.display.flush(force_full=force_full)
+
+    def hide(self):
+        """Mark the menu hidden (e.g. when navigating to another screen)."""
+        self.visible = False
+        self.popup_open = False
+
+    def _popup_rect(self):
+        return (
+            self.POP_X - 3,
+            self.POP_Y,
+            self.POP_W + self.POP_SHADOW + 3,
+            self.POP_H + self.POP_SHADOW,
+        )
+
+    def _apply_key_state(self, key):
+        """Mutate menu state for one key; returns (dirty_rect, action_callback)."""
+        if not self.items:
+            return None, None
+        full = (0, 0, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT)
+
+        if self.popup_open:
+            item = self.selected_item()
+            opts = item.options
+            if key in ("UP", "DOWN"):
+                prev = self.popup_cursor
+                delta = -1 if key == "UP" else 1
+                self.popup_cursor = (self.popup_cursor + delta) % len(opts)
+                if self.popup_cursor != prev:
+                    y0 = self.POP_ROW_TOP + min(prev, self.popup_cursor) * self.POP_ROW_STEP
+                    y1 = self.POP_ROW_TOP + max(prev, self.popup_cursor) * self.POP_ROW_STEP + self.POP_ROW_H
+                    return (self.POP_X + 4, y0, self.POP_W - 8, y1 - y0), None
+                return None, None
+            if key == "CENTER":
+                old_idx = item.index
+                item.index = self.popup_cursor
+                self.popup_open = False
+                cb = (lambda it=item: it.on_change(it.value)) if (old_idx != item.index and item.on_change) else None
+                return self._popup_rect(), cb
+            if key == "LEFT":
+                self.popup_open = False
+                return self._popup_rect(), None
+            return None, None
+
+        items_on_page = min(self.PAGE_SIZE, len(self.items) - self.page * self.PAGE_SIZE)
+        if key == "UP":
+            if self.row_in_page > 0:
+                prev = self.row_in_page
+                self.row_in_page -= 1
+                y0 = self.LIST_TOP + self.row_in_page * self.ROW_STEP
+                y1 = self.LIST_TOP + prev * self.ROW_STEP + self.ROW_STEP
+                return (self.ROW_X, y0, self.ROW_W, y1 - y0), None
+            if self.total_pages() > 1:
+                self.page = (self.page - 1) % self.total_pages()
+                items_new = min(self.PAGE_SIZE, len(self.items) - self.page * self.PAGE_SIZE)
+                self.row_in_page = max(0, items_new - 1)
+                return full, None
+            if items_on_page > 1:
+                self.row_in_page = items_on_page - 1
+                return (self.ROW_X, self.LIST_TOP, self.ROW_W, self.PAGE_SIZE * self.ROW_STEP), None
+            return None, None
+
+        if key == "DOWN":
+            if self.row_in_page + 1 < items_on_page:
+                prev = self.row_in_page
+                self.row_in_page += 1
+                y0 = self.LIST_TOP + prev * self.ROW_STEP
+                y1 = self.LIST_TOP + self.row_in_page * self.ROW_STEP + self.ROW_STEP
+                return (self.ROW_X, y0, self.ROW_W, y1 - y0), None
+            if self.total_pages() > 1:
+                self.page = (self.page + 1) % self.total_pages()
+                self.row_in_page = 0
+                return full, None
+            if items_on_page > 1:
+                self.row_in_page = 0
+                return (self.ROW_X, self.LIST_TOP, self.ROW_W, self.PAGE_SIZE * self.ROW_STEP), None
+            return None, None
+
+        if key == "LEFT":
+            if self.total_pages() > 1:
+                self.page = (self.page - 1) % self.total_pages()
+                self.row_in_page = 0
+                return full, None
+            return None, None
+
+        if key == "RIGHT":
+            if self.total_pages() > 1:
+                self.page = (self.page + 1) % self.total_pages()
+                self.row_in_page = 0
+                return full, None
+            return None, None
+
+        if key == "CENTER":
+            item = self.selected_item()
+            if item.kind == "choice":
+                self.popup_open = True
+                self.popup_cursor = item.index
+                return self._popup_rect(), None
+            if item.kind == "toggle":
+                item.value = not item.value
+                y0 = self.LIST_TOP + self.row_in_page * self.ROW_STEP
+                cb = (lambda it=item: it.on_change(it.value)) if item.on_change else None
+                return (self.ROW_X + self.ROW_W - 46, y0, 44, self.ROW_H), cb
+            if item.kind == "action":
+                return None, item.on_select
+        return None, None
+
+    def handle_keys(self, keys, async_update=True):
+        """Process a batch of keys with automatic coalescing and partial refresh.
+
+        If async_update=True (recommended with display.tick() in the main loop),
+        queued keys collapse into a single minimal partial update that launches
+        the instant the panel is idle.
+        """
+        if not keys:
+            return False
+        if not self.visible:
+            self.show()
+            return True
+
+        dirty = None
+        handled = False
+        for key in keys:
+            rect, callback = self._apply_key_state(key)
+            if rect is not None:
+                dirty = _union_rect(dirty, rect)
+                handled = True
+            if callback is not None:
+                handled = True
+                # Flush any pending visual change cleanly before invoking user callback
+                self.display.wait_idle()
+                epoch_before = self.display._content_epoch
+                mode_before = self.display.mode
+                theme_before = self.display.theme
+                callback()
+                if self.display._content_epoch != epoch_before or not self.visible:
+                    # Callback navigated to another screen; do not overwrite it.
+                    self.visible = False
+                    self.popup_open = False
+                    return True
+                if self.display.mode != mode_before or self.display.theme != theme_before:
+                    dirty = (0, 0, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT)
+
+        if dirty is not None and self.visible:
+            if async_update and self.display.mode == MODE_FAST:
+                self.display.request_partial(dirty, render_fn=self._render_canvas)
+            else:
+                self._render_canvas()
+                self.display.flush(rect=dirty, async_update=False)
+        return handled
+
+    def handle_key(self, key, async_update=True):
+        """Convenience wrapper to handle a single button name."""
+        if not key:
+            return False
+        return self.handle_keys([key], async_update=async_update)

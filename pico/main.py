@@ -1,13 +1,11 @@
-import framebuf
 import machine
 import network
 import ntptime
-import rp2
 import socket
 import ssl
 import time
-import ujson
 import ubinascii
+import ujson
 
 try:
     import config
@@ -20,29 +18,20 @@ except ImportError:
         LOCAL_DEBUG_HTTP = False
         DEVICE_TOKEN_FILE = "device_token.txt"
 
-from epaper_2in66_b import EPD_2in66_B
-from uQR import ERROR_CORRECT_M, QRCode
+from epaper_ui import (
+    ActionItem,
+    ButtonInput,
+    ChoiceItem,
+    Display,
+    MODE_FAST,
+    MODE_QUALITY,
+    Menu,
+)
 
-BUTTON_PINS = {
-    "UP": 14,
-    "DOWN": 15,
-    "LEFT": 16,
-    "RIGHT": 17,
-    "CENTER": 18,
-}
-LANDSCAPE_WIDTH = 296
-LANDSCAPE_HEIGHT = 152
-MENU_ITEMS = ("Get message", "Device status", "Return to home", "Refresh mode")
-REFRESH_QUALITY = "quality"
-REFRESH_FAST = "fast"
-refresh_mode = REFRESH_QUALITY
 DEVICE_TOKEN_FILE = getattr(config, "DEVICE_TOKEN_FILE", "device_token.txt")
 # Short interval for bench testing; raise this after the experiment.
 TELEMETRY_INTERVAL_MS = 10000
 MESSAGE_POLL_INTERVAL_MS = 5000
-BOOTSEL_CHECK_INTERVAL_MS = 50
-buttons = {name: machine.Pin(pin, machine.Pin.IN, machine.Pin.PULL_UP) for name, pin in BUTTON_PINS.items()}
-led = machine.Pin("LED", machine.Pin.OUT)
 
 
 def connect_wifi(timeout_s=30):
@@ -176,143 +165,6 @@ def remove_device_token():
         pass
 
 
-def landscape_buffer():
-    buffer = bytearray(LANDSCAPE_WIDTH * LANDSCAPE_HEIGHT // 8)
-    return buffer, framebuf.FrameBuffer(buffer, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT, framebuf.MONO_HLSB)
-
-
-def render(epd, title, lines=(), qr_payload=None):
-    black_buffer, black = landscape_buffer()
-    red_buffer, red = landscape_buffer()
-    black.fill(0xff)
-    red.fill(0xff)
-
-    use_fast_refresh = refresh_mode == REFRESH_FAST and not qr_payload
-    if qr_payload:
-        red.text(str(title)[:16], 6, 10, 0x00)
-        black.hline(6, 28, 128, 0x00)
-        for index, line in enumerate(lines[:5]):
-            black.text(str(line)[:16], 6, 42 + index * 18, 0x00)
-        qr = QRCode(error_correction=ERROR_CORRECT_M, border=4)
-        qr.add_data(qr_payload)
-        matrix = qr.get_matrix()
-        scale = max(1, min(3, 144 // len(matrix)))
-        qr_size = len(matrix) * scale
-        qr_x = LANDSCAPE_WIDTH - qr_size - 4
-        qr_y = (LANDSCAPE_HEIGHT - qr_size) // 2
-        for y, row in enumerate(matrix):
-            for x, dark in enumerate(row):
-                if dark:
-                    black.fill_rect(qr_x + x * scale, qr_y + y * scale, scale, scale, 0x00)
-    else:
-        if use_fast_refresh:
-            black.text(str(title)[:35], 6, 10, 0x00)
-        else:
-            red.text(str(title)[:35], 6, 10, 0x00)
-        black.hline(6, 29, LANDSCAPE_WIDTH - 12, 0x00)
-        for index, line in enumerate(lines[:6]):
-            black.text(str(line)[:35], 6, 42 + index * 18, 0x00)
-
-    # The panel controller stores pixels in portrait orientation. Rotate the
-    # landscape framebuffer so the physical panel reads left-to-right when held wide.
-    for y in range(LANDSCAPE_HEIGHT):
-        target_x = LANDSCAPE_HEIGHT - 1 - y
-        for x in range(LANDSCAPE_WIDTH):
-            target_y = x
-            epd.imageblack.pixel(target_x, target_y, black.pixel(x, y))
-            epd.imagered.pixel(target_x, target_y, red.pixel(x, y))
-    if use_fast_refresh:
-        epd.display_fast()
-    else:
-        epd.display()
-
-
-def render_message_bitmap(epd, black_encoded, red_encoded):
-    black_buffer = bytearray(ubinascii.a2b_base64(black_encoded))
-    red_buffer = bytearray(ubinascii.a2b_base64(red_encoded))
-    expected_size = LANDSCAPE_WIDTH * LANDSCAPE_HEIGHT // 8
-    if len(black_buffer) != expected_size or len(red_buffer) != expected_size:
-        raise ValueError("Invalid message bitmap size")
-    black = framebuf.FrameBuffer(black_buffer, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT, framebuf.MONO_HLSB)
-    red = framebuf.FrameBuffer(red_buffer, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT, framebuf.MONO_HLSB)
-    for y in range(LANDSCAPE_HEIGHT):
-        target_x = LANDSCAPE_HEIGHT - 1 - y
-        for x in range(LANDSCAPE_WIDTH):
-            target_y = x
-            epd.imageblack.pixel(target_x, target_y, black.pixel(x, y))
-            epd.imagered.pixel(target_x, target_y, red.pixel(x, y))
-    if refresh_mode == REFRESH_FAST and not any(value != 0xff for value in red_buffer):
-        epd.display_fast()
-    else:
-        epd.display()
-
-
-def draw_menu_item(epd, index, selected):
-    y = 38 + index * 24
-    epd.fill_rect(8, y, LANDSCAPE_WIDTH - 16, 18, 0x00 if selected else 0xff)
-    if index == 3:
-        label = "Refresh: FAST" if refresh_mode == REFRESH_FAST else "Refresh: Quality"
-    else:
-        label = MENU_ITEMS[index]
-    epd.text(label, 18, y + 5, 0xff if selected else 0x00)
-
-
-def render_menu(epd, selected):
-    global menu_frame
-    black_buffer, black = landscape_buffer()
-    red_buffer, red = landscape_buffer()
-    black.fill(0xff)
-    red.fill(0xff)
-    if refresh_mode == REFRESH_FAST:
-        black.text("Pico e-Paper / FAST", 6, 10, 0x00)
-    else:
-        red.text("Pico e-Paper", 6, 10, 0x00)
-    black.hline(6, 29, LANDSCAPE_WIDTH - 12, 0x00)
-    for index in range(len(MENU_ITEMS)):
-        draw_menu_item(black, index, index == selected)
-    black.text("UP/DOWN: select  CENTER: open", 6, 137, 0x00)
-    for y in range(LANDSCAPE_HEIGHT):
-        target_x = LANDSCAPE_HEIGHT - 1 - y
-        for x in range(LANDSCAPE_WIDTH):
-            epd.imageblack.pixel(target_x, x, black.pixel(x, y))
-            epd.imagered.pixel(target_x, x, red.pixel(x, y))
-    menu_frame = black
-    if refresh_mode == REFRESH_FAST:
-        epd.display_fast()
-    else:
-        epd.display()
-
-
-def update_menu_selection(epd, previous, selected):
-    global menu_frame
-    draw_menu_item(menu_frame, previous, False)
-    draw_menu_item(menu_frame, selected, True)
-    first_y = 38 + min(previous, selected) * 24
-    last_y = 38 + max(previous, selected) * 24 + 18
-    for y in range(first_y, last_y):
-        target_x = LANDSCAPE_HEIGHT - 1 - y
-        for x in range(8, LANDSCAPE_WIDTH - 8):
-            epd.imageblack.pixel(target_x, x, menu_frame.pixel(x, y))
-
-    # Landscape rows map to a narrow physical X band across the panel's Y axis.
-    physical_x = LANDSCAPE_HEIGHT - last_y
-    if refresh_mode == REFRESH_FAST:
-        epd.display_partial(physical_x, 8, last_y - first_y, LANDSCAPE_WIDTH - 16)
-    else:
-        render_menu(epd, selected)
-
-
-def button_pressed():
-    for name, pin in buttons.items():
-        if pin.value() == 0:
-            time.sleep_ms(25)
-            if pin.value() == 0:
-                while pin.value() == 0:
-                    time.sleep_ms(10)
-                return name
-    return None
-
-
 def device_id():
     return ubinascii.hexlify(machine.unique_id()).decode()
 
@@ -328,11 +180,15 @@ def refresh_pairing(token):
     return pairing["claim_url"]
 
 
-def draw_pairing(epd, claim_url, status="スマホでQRを読取"):
-    render(epd, "PAIR DEVICE", [status, "One-time code: 10 min", "CENTER: refresh code"], claim_url)
+def draw_pairing(display, claim_url, status="スマホでQRを読取"):
+    display.show_qr(
+        "PAIR DEVICE",
+        claim_url,
+        [status, "One-time code: 10 min", "CENTER: refresh code"],
+    )
 
 
-def poll_display_message(epd, token, last_updated_at):
+def poll_display_message(display, token, last_updated_at):
     path = "/api/device/message"
     if last_updated_at:
         path += "?since=" + last_updated_at
@@ -346,9 +202,9 @@ def poll_display_message(epd, token, last_updated_at):
     black_bitmap = message.get("bitmap_black")
     red_bitmap = message.get("bitmap_red")
     if black_bitmap and red_bitmap:
-        render_message_bitmap(epd, black_bitmap, red_bitmap)
+        display.show_bitmap(black_bitmap, red_bitmap)
     else:
-        render(epd, "Worker message", [str(text)[:35], "Message received"])
+        display.show_text("Worker message", [str(text)[:35], "Message received"])
     try:
         https_json("POST", "/api/device/message/ack", {"updated_at": updated_at}, token=token)
     except Exception as exc:
@@ -357,172 +213,192 @@ def poll_display_message(epd, token, last_updated_at):
 
 
 def main():
-    global refresh_mode
     print("Starting Pico e-Paper Cloud")
-    epd = EPD_2in66_B()
-    render(epd, "Pico e-Paper", ["Landscape mode", "Connecting Wi-Fi..."])
+    display = Display(mode=MODE_FAST)
+    inputs = ButtonInput()
+
+    display.show_text("Pico e-Paper", ["Landscape mode", "Connecting Wi-Fi..."])
     wifi_ok = connect_wifi()
     print("Wi-Fi connected:", wifi_ok)
-    token = ""
-    claim_url = ""
-    paired = False
-    menu_selected = 0
-    menu_visible = False
+
+    state = {
+        "token": "",
+        "claim_url": "",
+        "paired": False,
+        "last_message_updated": "",
+        "last_message_poll": time.ticks_ms(),
+    }
+
+    def fetch_message():
+        if not (wifi_ok and state["token"]):
+            return
+        try:
+            prev = state["last_message_updated"]
+            state["last_message_updated"] = poll_display_message(display, state["token"], prev)
+            state["last_message_poll"] = time.ticks_ms()
+            if state["last_message_updated"] != prev:
+                menu.hide()
+        except Exception as exc:
+            print("Worker request failed:", exc)
+            display.show_text("Worker error", [str(exc)[:34]])
+            menu.hide()
+
+    def show_status():
+        wlan = network.WLAN(network.STA_IF)
+        if wlan.isconnected():
+            display.show_text(
+                "Device status",
+                ["Wi-Fi connected", "RSSI: {} dBm".format(wlan.status("rssi")), "Open pbl.s-t.work"],
+                footer="UP/DOWN/LEFT: Menu",
+            )
+        else:
+            display.show_text("Device status", ["Wi-Fi disconnected"], footer="UP/DOWN/LEFT: Menu")
+
+    def show_home():
+        display.show_text(
+            "DEVICE CONNECTED",
+            ["Open pbl.s-t.work", "CENTER: get message", "UP/DOWN: open menu"],
+        )
+
+    def on_refresh_mode(value):
+        mode = MODE_FAST if value == "FAST" else MODE_QUALITY
+        display.set_mode(mode)
+        print("Refresh mode:", mode)
+
+    menu = Menu(
+        display,
+        title="Pico e-Paper",
+        items=[
+            ActionItem("Get message", tag="[Get]", on_select=fetch_message),
+            ActionItem("Device status", tag="[Info]", on_select=show_status),
+            ActionItem("Return to home", tag="[Home]", on_select=show_home),
+            ChoiceItem("Refresh mode", ["FAST", "Quality"], value="FAST", on_change=on_refresh_mode),
+            ActionItem("Clean screen", tag="[Run]", on_select=display.force_clean),
+        ],
+    )
+
     if not wifi_ok:
-        render(epd, "Wi-Fi setup", ["Set SSID/PASS in pico/.env", "Then run copy_to_pico.py"])
+        display.show_text("Wi-Fi setup", ["Set SSID/PASS in pico/.env", "Then run copy_to_pico.py"])
     else:
         try:
             ntptime.settime()
-            token = load_device_token()
-            if token:
-                state = https_json("GET", "/api/device/pair/status", token=token)
-                claim_url = ""
-                paired = state.get("paired", False)
-                if not paired:
-                    claim_url = refresh_pairing(token)
+            state["token"] = load_device_token()
+            if state["token"]:
+                pair_state = https_json("GET", "/api/device/pair/status", token=state["token"])
+                state["paired"] = pair_state.get("paired", False)
+                if not state["paired"]:
+                    state["claim_url"] = refresh_pairing(state["token"])
             else:
-                token, claim_url = request_pairing()
-                paired = False
-            if paired:
-                menu_visible = True
-                render_menu(epd, menu_selected)
+                state["token"], state["claim_url"] = request_pairing()
+                state["paired"] = False
+            if state["paired"]:
+                menu.show()
             else:
-                draw_pairing(epd, claim_url)
+                draw_pairing(display, state["claim_url"])
         except Exception as exc:
             print("Worker setup failed:", exc)
-            token = load_device_token()
-            render(epd, "Worker unavailable", [str(exc)[:34], "Check Wi-Fi / ca.pem"])
+            state["token"] = load_device_token()
+            display.show_text("Worker unavailable", [str(exc)[:34], "Check Wi-Fi / ca.pem"])
 
     last_send = time.ticks_ms()
     last_pair_check = time.ticks_ms()
     last_pair_refresh = time.ticks_ms()
     last_pair_attempt = time.ticks_ms()
-    last_message_poll = time.ticks_ms()
-    last_bootsel_check = time.ticks_ms()
-    bootsel_was_pressed = False
-    bootsel_enabled = hasattr(rp2, "bootsel_button")
-    last_message_updated = ""
-    print("Device state: wifi={}, token={}, paired={}".format(wifi_ok, bool(token), paired))
-    while True:
-        now = time.ticks_ms()
-        if wifi_ok and not token and time.ticks_diff(now, last_pair_attempt) >= 10000:
-            last_pair_attempt = now
-            try:
-                print("Pairing request started")
-                token, claim_url = request_pairing()
-                paired = False
-                last_pair_refresh = time.ticks_ms()
-                draw_pairing(epd, claim_url)
-                print("Pairing QR ready")
-            except Exception as exc:
-                print("Pairing request failed:", exc)
+    state["last_message_poll"] = time.ticks_ms()
+    print("Device state: wifi={}, token={}, paired={}".format(wifi_ok, bool(state["token"]), state["paired"]))
 
-        now = time.ticks_ms()
-        bootsel_event = False
-        if bootsel_enabled and time.ticks_diff(now, last_bootsel_check) >= BOOTSEL_CHECK_INTERVAL_MS:
-            last_bootsel_check = now
-            try:
-                bootsel_is_pressed = bool(rp2.bootsel_button())
-                bootsel_event = bootsel_is_pressed and not bootsel_was_pressed
-                bootsel_was_pressed = bootsel_is_pressed
-            except Exception as exc:
-                print("BOOTSEL read failed:", exc)
-                bootsel_enabled = False
-
-        key = button_pressed()
-        if key or bootsel_event:
-            led.toggle()
-            if paired and key in ("UP", "DOWN"):
-                if not menu_visible:
-                    menu_visible = True
-                    render_menu(epd, menu_selected)
-                else:
-                    previous = menu_selected
-                    delta = -1 if key == "UP" else 1
-                    menu_selected = (menu_selected + delta) % len(MENU_ITEMS)
-                    update_menu_selection(epd, previous, menu_selected)
-            elif paired and key == "LEFT":
-                menu_visible = True
-                render_menu(epd, menu_selected)
-            elif (key == "CENTER" or bootsel_event) and wifi_ok and token:
+    try:
+        while True:
+            now = time.ticks_ms()
+            if wifi_ok and not state["token"] and time.ticks_diff(now, last_pair_attempt) >= 10000:
+                last_pair_attempt = now
                 try:
-                    if not paired:
-                        claim_url = refresh_pairing(token)
-                        last_pair_refresh = time.ticks_ms()
-                        draw_pairing(epd, claim_url)
-                    elif menu_visible and menu_selected == 3:
-                        refresh_mode = REFRESH_FAST if refresh_mode == REFRESH_QUALITY else REFRESH_QUALITY
-                        print("Refresh mode:", refresh_mode)
-                        render_menu(epd, menu_selected)
-                    elif menu_visible and menu_selected == 1:
-                        wlan = network.WLAN(network.STA_IF)
-                        if wlan.isconnected():
-                            render(epd, "Device status", ["Wi-Fi connected", "RSSI: {} dBm".format(wlan.status("rssi")), "Open pbl.s-t.work"])
-                        else:
-                            render(epd, "Device status", ["Wi-Fi disconnected"])
-                        menu_visible = False
-                    elif menu_visible and menu_selected == 2:
-                        render(epd, "DEVICE CONNECTED", ["Open pbl.s-t.work", "CENTER: get message", "UP/DOWN: open menu"])
-                        menu_visible = False
-                    else:
-                        previous_message_updated = last_message_updated
-                        last_message_updated = poll_display_message(epd, token, last_message_updated)
-                        last_message_poll = time.ticks_ms()
-                        if last_message_updated != previous_message_updated:
-                            menu_visible = False
+                    print("Pairing request started")
+                    state["token"], state["claim_url"] = request_pairing()
+                    state["paired"] = False
+                    last_pair_refresh = time.ticks_ms()
+                    draw_pairing(display, state["claim_url"])
+                    print("Pairing QR ready")
                 except Exception as exc:
-                    print("Worker request failed:", exc)
-                    render(epd, "Worker error", [str(exc)[:34]])
-                    menu_visible = False
+                    print("Pairing request failed:", exc)
 
-        now = time.ticks_ms()
-        if wifi_ok and token and not paired and time.ticks_diff(now, last_pair_check) > 10000:
-            last_pair_check = now
-            try:
-                state = https_json("GET", "/api/device/pair/status", token=token)
-                if state.get("paired") and not paired:
-                    paired = True
-                    menu_visible = True
-                    menu_selected = 0
-                    render_menu(epd, menu_selected)
-                elif not state.get("paired") and not paired and time.ticks_diff(now, last_pair_refresh) > 540000:
-                    claim_url = refresh_pairing(token)
-                    last_pair_refresh = now
-                    draw_pairing(epd, claim_url, "QR renewed - scan again")
-            except Exception as exc:
-                if "401" in str(exc):
-                    remove_device_token()
-                    try:
-                        token, claim_url = request_pairing()
-                        paired = False
+            keys = inputs.poll()
+            if keys:
+                normalized = ["CENTER" if k == "BOOTSEL" else k for k in keys]
+                if not state["paired"]:
+                    if "CENTER" in normalized and wifi_ok and state["token"]:
+                        try:
+                            state["claim_url"] = refresh_pairing(state["token"])
+                            last_pair_refresh = time.ticks_ms()
+                            draw_pairing(display, state["claim_url"])
+                        except Exception as exc:
+                            print("Worker request failed:", exc)
+                            display.show_text("Worker error", [str(exc)[:34]])
+                elif menu.visible:
+                    menu.handle_keys(normalized)
+                else:
+                    if any(k in ("UP", "DOWN", "LEFT") for k in normalized):
+                        menu.show()
+                    elif "CENTER" in normalized:
+                        fetch_message()
+
+            display.tick()
+
+            now = time.ticks_ms()
+            if wifi_ok and state["token"] and not state["paired"] and time.ticks_diff(now, last_pair_check) > 10000:
+                last_pair_check = now
+                try:
+                    pair_state = https_json("GET", "/api/device/pair/status", token=state["token"])
+                    if pair_state.get("paired") and not state["paired"]:
+                        state["paired"] = True
+                        menu.show()
+                    elif not pair_state.get("paired") and time.ticks_diff(now, last_pair_refresh) > 540000:
+                        state["claim_url"] = refresh_pairing(state["token"])
                         last_pair_refresh = now
-                        draw_pairing(epd, claim_url, "New pairing QR")
-                    except Exception as retry_exc:
-                        print("Re-pair failed:", retry_exc)
+                        draw_pairing(display, state["claim_url"], "QR renewed - scan again")
+                except Exception as exc:
+                    if "401" in str(exc):
+                        remove_device_token()
+                        try:
+                            state["token"], state["claim_url"] = request_pairing()
+                            state["paired"] = False
+                            last_pair_refresh = now
+                            draw_pairing(display, state["claim_url"], "New pairing QR")
+                        except Exception as retry_exc:
+                            print("Re-pair failed:", retry_exc)
 
-        if wifi_ok and token and paired and time.ticks_diff(now, last_message_poll) > MESSAGE_POLL_INTERVAL_MS:
-            last_message_poll = now
-            try:
-                print("Message poll started")
-                previous_message_updated = last_message_updated
-                last_message_updated = poll_display_message(epd, token, last_message_updated)
-                if last_message_updated != previous_message_updated:
-                    menu_visible = False
-            except Exception as exc:
-                print("Message polling failed:", exc)
+            if (
+                wifi_ok
+                and state["token"]
+                and state["paired"]
+                and time.ticks_diff(now, state["last_message_poll"]) > MESSAGE_POLL_INTERVAL_MS
+            ):
+                state["last_message_poll"] = now
+                try:
+                    print("Message poll started")
+                    prev = state["last_message_updated"]
+                    state["last_message_updated"] = poll_display_message(display, state["token"], prev)
+                    if state["last_message_updated"] != prev:
+                        menu.hide()
+                except Exception as exc:
+                    print("Message polling failed:", exc)
 
-        if wifi_ok and token and time.ticks_diff(now, last_send) > TELEMETRY_INTERVAL_MS:
-            try:
-                print("Telemetry update started")
-                https_json("POST", "/api/device/telemetry", {
-                    "uptime_s": time.ticks_ms() // 1000,
-                    "buttons": {name: pin.value() for name, pin in buttons.items()},
-                    "rssi": network.WLAN(network.STA_IF).status("rssi"),
-                }, token=token)
-            except Exception as exc:
-                print("Telemetry failed:", exc)
-            last_send = now
-        time.sleep_ms(20)
+            if wifi_ok and state["token"] and time.ticks_diff(now, last_send) > TELEMETRY_INTERVAL_MS:
+                try:
+                    print("Telemetry update started")
+                    https_json("POST", "/api/device/telemetry", {
+                        "uptime_s": time.ticks_ms() // 1000,
+                        "buttons": inputs.raw_states(),
+                        "rssi": network.WLAN(network.STA_IF).status("rssi"),
+                    }, token=state["token"])
+                except Exception as exc:
+                    print("Telemetry failed:", exc)
+                last_send = now
+
+            time.sleep_ms(10)
+    finally:
+        inputs.stop()
+        display.sleep()
 
 
 main()

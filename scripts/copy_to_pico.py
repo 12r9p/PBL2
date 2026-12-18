@@ -3,6 +3,7 @@
 
 import argparse
 import ast
+import os
 import shutil
 import subprocess
 import sys
@@ -14,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ENV_FILE = ROOT / "pico" / ".env"
 FILES = (
     (ROOT / "pico" / "lib" / "epaper_2in66_b.py", "epaper_2in66_b.py"),
+    (ROOT / "pico" / "lib" / "epaper_ui.py", "epaper_ui.py"),
     (ROOT / "pico" / "lib" / "uQR.py", "uQR.py"),
     (ROOT / "pico" / "main.py", "main.py"),
     (ROOT / "pico" / "ca.pem", "ca.pem"),
@@ -39,8 +41,27 @@ def read_env(path: Path) -> dict[str, str]:
     return values
 
 
-def run(command: list[str]) -> None:
-    result = subprocess.run(command, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+def find_mpremote() -> tuple[list[str], dict[str, str]]:
+    env = os.environ.copy()
+    local_bin = ROOT / ".venv" / "bin" / "mpremote"
+    local_py = ROOT / ".venv" / "bin" / "python"
+    if local_bin.exists() and local_py.exists():
+        return [str(local_bin)], env
+
+    for site_packages in sorted((ROOT / ".venv" / "lib").glob("python*/site-packages"), reverse=True):
+        if (site_packages / "mpremote").is_dir():
+            existing = env.get("PYTHONPATH", "")
+            env["PYTHONPATH"] = str(site_packages) + (os.pathsep + existing if existing else "")
+            return [sys.executable, "-m", "mpremote"], env
+
+    installed = shutil.which("mpremote")
+    if installed:
+        return [installed], env
+    raise RuntimeError("mpremote not found. Install it with: python3 -m pip install mpremote")
+
+
+def run(command: list[str], env: dict[str, str] | None = None) -> None:
+    result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if result.returncode:
         raise RuntimeError("USB copy failed; check the Pico USB connection and mpremote installation")
 
@@ -110,13 +131,11 @@ def main() -> int:
             "DEVICE_TOKEN_FILE = " + repr(token_file) + "\n"
         )
 
-    mpremote = ROOT / ".venv" / "bin" / "mpremote"
-    if not mpremote.exists():
-        installed = shutil.which("mpremote")
-        if not installed:
-            print("mpremote not found. Install it with: python3 -m pip install mpremote", file=sys.stderr)
-            return 1
-        mpremote = Path(installed)
+    try:
+        mpremote_cmd, env = find_mpremote()
+    except RuntimeError as error:
+        print(str(error), file=sys.stderr)
+        return 1
 
     for source, _ in FILES:
         if not source.is_file():
@@ -125,28 +144,30 @@ def main() -> int:
 
     try:
         for source, destination in FILES:
-            run([str(mpremote), "connect", "auto", "fs", "cp", str(source), ":" + destination])
+            run(mpremote_cmd + ["connect", "auto", "fs", "cp", str(source), ":" + destination], env=env)
 
         if config is not None:
             with tempfile.TemporaryDirectory(prefix="pico-config-") as directory:
                 config_path = Path(directory) / "config.py"
                 config_path.write_text(config, encoding="utf-8")
                 config_path.chmod(0o600)
-                run([str(mpremote), "connect", "auto", "fs", "cp", str(config_path), ":config.py"])
+                run(mpremote_cmd + ["connect", "auto", "fs", "cp", str(config_path), ":config.py"], env=env)
 
             # Reset only this environment's token so local and production pairing
             # can coexist on the Pico.
             token_file = "device_token.local.txt" if args.local_debug else "device_token.txt"
             if not args.keep_pairing:
-                run([
-                    str(mpremote),
-                    "connect",
-                    "auto",
-                    "exec",
-                    "import os\ntry:\n os.remove({!r})\nexcept OSError:\n pass".format(token_file),
-                ])
+                run(
+                    mpremote_cmd + [
+                        "connect",
+                        "auto",
+                        "exec",
+                        "import os\ntry:\n os.remove({!r})\nexcept OSError:\n pass".format(token_file),
+                    ],
+                    env=env,
+                )
 
-        run([str(mpremote), "connect", "auto", "reset"])
+        run(mpremote_cmd + ["connect", "auto", "reset"], env=env)
     except (OSError, ValueError, RuntimeError, SyntaxError) as error:
         print(str(error), file=sys.stderr)
         return 1

@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Run a 4-band side-by-side LUT edge-hold & ghosting calibration on the connected Pico.
+"""Run a 4-band VCOM (0x2C) calibration on the connected Pico using the fast 'fresh' LUT.
 
-Each band tests BOTH hard transitions side-by-side:
-  - Left box (x=52..192):  solid black bar -> white background + 1px black text (tests LUT1 erase + LUT0 edge hold)
-  - Right box (x=196..290): solid white -> new 1px black text + black bar (tests LUT2 white->black)
+Each band tests partial-drawn black -> white erase + new black text at a different VCOM:
+  - 0x36 (-1.35V, default)
+  - 0x24 (-0.90V)
+  - 0x14 (-0.50V)
+  - 0x08 (-0.20V)
+Lower magnitude VCOM strengthens effective white-erase field (VSL - VCOM) without
+adding any extra frames or refresh time.
 """
 
 import os
@@ -16,23 +20,26 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DRIVER_FILE = ROOT / "pico" / "lib" / "epaper_2in66_b.py"
 
-PICO_CAL_TEMPLATE = """
+PICO_VCOM_TEST = """
 import framebuf
 import utime
 from epaper_2in66_b import EPD_2in66_B
 
-# (label, shake_f, shake_p, reset_f, white_f, black_f, keep_black, keep_white)
-BANDS = [
-    ("K0",  4, 2, 10, 34, 20,  0, 0),
-    ("K4",  6, 2, 12, 42, 20,  4, 2),
-    ("K8",  6, 3, 14, 50, 22,  8, 4),
-    ("K12", 8, 3, 16, 58, 24, 12, 4),
+VCOMS = [
+    ("V36", 0x36),  # -1.35V (current)
+    ("V24", 0x24),  # -0.90V
+    ("V14", 0x14),  # -0.50V
+    ("V08", 0x08),  # -0.20V
 ]
 
 LANDSCAPE_W = 296
 LANDSCAPE_H = 152
 
-epd = EPD_2in66_B()
+epd = EPD_2in66_B(
+    partial_profile="fresh",
+    keep_analog_in_partial=True,
+    spi_baudrate=20_000_000,
+)
 epd.partial_full_refresh_limit = 0
 
 canvas_buf = bytearray(LANDSCAPE_W * LANDSCAPE_H // 8)
@@ -53,64 +60,44 @@ def partial_rect(lx, ly, lw, lh):
     return utime.ticks_diff(utime.ticks_ms(), t0)
 
 
-# 1. Full refresh baseline:
-#    x=0..46:    REF column (full-refresh black text)
-#    x=52..192:  solid black bar (will become white bg + black text)
-#    x=196..290: solid white area (will become new black text + black box)
+# 1. Clean white full-refresh baseline with REF labels on the left
 canvas.fill(0xff)
 epd.imagered.fill(0xff)
-canvas.text("REF", 8, 4, 0x00)
-canvas.vline(46, 0, LANDSCAPE_H, 0x00)
-
-for i, cfg in enumerate(BANDS):
-    label = cfg[0]
+canvas.text("VCOM", 4, 4, 0x00)
+canvas.vline(44, 0, LANDSCAPE_H, 0x00)
+for i, (label, _) in enumerate(VCOMS):
     by = 4 + i * 37
     canvas.text(label, 6, by + 13, 0x00)
-    # Left: solid black highlight bar
-    canvas.fill_rect(52, by + 2, 140, 30, 0x00)
-    canvas.text("> OLD MENU", 58, by + 13, 0xff)
-    # Right: clean white box (just thin border)
-    canvas.rect(196, by + 2, 94, 30, 0x00)
+    canvas.hline(48, by + 34, 240, 0x00)
 
 sync_rect(0, 0, LANDSCAPE_W, LANDSCAPE_H)
 t0 = utime.ticks_ms()
 epd.display()
 print("Full baseline: {} ms".format(utime.ticks_diff(utime.ticks_ms(), t0)))
-utime.sleep_ms(500)
+utime.sleep_ms(300)
 
-# 2. Partial refresh each band with its LUT config
-for i, cfg in enumerate(BANDS):
-    label, sf, sp, rf, wf, bf, kb, kw = cfg
+# 2. For each VCOM: first draw partial black bar + text, then erase & draw final crisp text
+for i, (label, vcom) in enumerate(VCOMS):
     by = 4 + i * 37
-    epd.set_partial_waveform(
-        profile="clean",
-        shake_frames=sf,
-        shake_pairs=sp,
-        reset_frames=rf,
-        white_frames=wf,
-        black_frames=bf,
-        keep_black=kb,
-        keep_white=kw,
-    )
-    # Left (was solid black bar -> now white bg + 1px black text)
-    canvas.fill_rect(52, by + 2, 140, 30, 0xff)
-    canvas.text("Auto sleep", 58, by + 6, 0x00)
-    canvas.text("Poll <30s>", 58, by + 19, 0x00)
+    epd.set_partial_waveform(profile="fresh", vcom=vcom)
 
-    # Right (was white -> now new black text + solid black bar)
-    canvas.fill_rect(197, by + 3, 92, 28, 0xff)
-    canvas.text("NEW TEXT", 202, by + 6, 0x00)
-    canvas.fill_rect(202, by + 17, 82, 11, 0x00)
-    canvas.text("SELECT", 218, by + 19, 0xff)
+    # Step A: Draw temporary black block + old text via partial update
+    canvas.fill_rect(50, by + 2, 115, 28, 0x00)
+    canvas.text("OLD BAR", 62, by + 12, 0xff)
+    canvas.text("TEMP TEXT 123", 174, by + 12, 0x00)
+    ms_a = partial_rect(48, by, 244, 32)
 
-    ms = partial_rect(52, by, 240, 34)
-    print("Band {} ({} sf={}x{} r={} w={} b={} kb={} kw={}): {} ms".format(
-        i + 1, label, sf, sp, rf, wf, bf, kb, kw, ms
-    ))
-    utime.sleep_ms(300)
+    # Step B: Erase the temporary black block & text back to white, draw new black text + bar
+    canvas.fill_rect(50, by + 2, 238, 28, 0xff)
+    canvas.text("CLEAN WHITE?", 54, by + 6, 0x00)
+    canvas.text("Poll cycle 30s", 54, by + 19, 0x00)
+    canvas.fill_rect(210, by + 5, 74, 22, 0x00)
+    canvas.text("BLACK", 224, by + 12, 0xff)
+    ms_b = partial_rect(48, by, 244, 32)
+    print("Band {} ({} = 0x{:02x}): draw={} ms, erase+draw={} ms".format(i + 1, label, vcom, ms_a, ms_b))
 
-print("Calibration v2 ready. Entering sleep.")
 epd.sleep()
+print("VCOM calibration complete.")
 """
 
 
@@ -140,9 +127,9 @@ def main() -> int:
     )
     if cp.returncode:
         return cp.returncode
-    with tempfile.TemporaryDirectory(prefix="pico-cal2-") as directory:
-        path = Path(directory) / "calibrate2.py"
-        path.write_text(PICO_CAL_TEMPLATE, encoding="utf-8")
+    with tempfile.TemporaryDirectory(prefix="pico-vcom-") as directory:
+        path = Path(directory) / "vcom_cal.py"
+        path.write_text(PICO_VCOM_TEST, encoding="utf-8")
         return subprocess.run(mpremote_cmd + ["connect", "auto", "run", str(path)], cwd=ROOT, env=env).returncode
 
 

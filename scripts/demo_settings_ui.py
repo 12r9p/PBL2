@@ -17,11 +17,25 @@ import framebuf
 import machine
 import rp2
 import utime
+try:
+    import micropython
+except ImportError:
+    micropython = None
+try:
+    import _thread
+except ImportError:
+    _thread = None
 from epaper_2in66_b import EPD_2in66_B
 
 AUTO_DEMO = {auto_demo!r}
 SWAP_POLARITY = {swap_polarity!r}
 PROFILE = {profile!r}
+ADAPTIVE = {adaptive!r}
+BAKED_PROFILE = {baked_profile!r}
+FRESH_PROFILE = {fresh_profile!r}
+KEEP_ANALOG = {keep_analog!r}
+WHITE_START = {white_start!r}
+THEME = {theme!r}
 SHAKE_FRAMES = {shake_frames!r}
 SHAKE_PAIRS = {shake_pairs!r}
 RESET_FRAMES = {reset_frames!r}
@@ -66,35 +80,40 @@ led = machine.Pin("LED", machine.Pin.OUT)
 epd = EPD_2in66_B(
     partial_swap_polarity=SWAP_POLARITY,
     partial_profile=PROFILE,
+    keep_analog_in_partial=KEEP_ANALOG,
+    adaptive_partial=ADAPTIVE,
+    baked_erase_profile=BAKED_PROFILE,
+    fresh_partial_profile=FRESH_PROFILE,
 )
-epd.set_partial_waveform(
-    swap_polarity=SWAP_POLARITY,
-    profile=PROFILE,
-    shake_frames=SHAKE_FRAMES,
-    shake_pairs=SHAKE_PAIRS,
-    reset_frames=RESET_FRAMES,
-    white_frames=WHITE_FRAMES,
-    black_frames=BLACK_FRAMES,
-    finish_black=FINISH_BLACK,
-    keep_white=KEEP_WHITE,
-)
+if not ADAPTIVE:
+    epd.set_partial_waveform(
+        swap_polarity=SWAP_POLARITY,
+        profile=PROFILE,
+        shake_frames=SHAKE_FRAMES,
+        shake_pairs=SHAKE_PAIRS,
+        reset_frames=RESET_FRAMES,
+        white_frames=WHITE_FRAMES,
+        black_frames=BLACK_FRAMES,
+        finish_black=FINISH_BLACK,
+        keep_white=KEEP_WHITE,
+    )
 epd.partial_full_refresh_limit = FULL_EVERY
 
 canvas_buf = bytearray(LANDSCAPE_W * LANDSCAPE_H // 8)
 canvas = framebuf.FrameBuffer(canvas_buf, LANDSCAPE_W, LANDSCAPE_H, framebuf.MONO_HLSB)
 
-PROFILE_OPTIONS = ["turbo", "fast", "clean", "deep"]
-STYLE_OPTIONS = ["epaper", "invert"]
+PROFILE_OPTIONS = ["adaptive", "fresh", "turbo", "fast", "clean"]
+THEME_OPTIONS = ["light", "dark"]
 
 settings = [
     # Page 1
     {{"label": "Refresh mode", "kind": "choice", "options": ["FAST", "Quality"], "index": 0}},
     {{"label": "Auto sleep",   "kind": "choice", "options": ["30s", "1m", "5m", "OFF"], "index": 1}},
     {{"label": "Poll cycle",   "kind": "choice", "options": ["5s", "15s", "30s", "60s"], "index": 0}},
-    {{"label": "LUT profile",  "kind": "choice", "options": PROFILE_OPTIONS, "index": PROFILE_OPTIONS.index(PROFILE) if PROFILE in PROFILE_OPTIONS else 0}},
+    {{"label": "LUT profile",  "kind": "choice", "options": PROFILE_OPTIONS, "index": 0 if ADAPTIVE else (PROFILE_OPTIONS.index(PROFILE) if PROFILE in PROFILE_OPTIONS else 0)}},
     # Page 2
     {{"label": "Status LED",   "kind": "toggle", "value": True}},
-    {{"label": "Select style", "kind": "choice", "options": STYLE_OPTIONS, "index": STYLE_OPTIONS.index(SELECT_STYLE) if SELECT_STYLE in STYLE_OPTIONS else 0}},
+    {{"label": "Theme",        "kind": "choice", "options": THEME_OPTIONS, "index": THEME_OPTIONS.index(THEME) if THEME in THEME_OPTIONS else 0}},
     {{"label": "Full refresh", "kind": "action", "tag": "[Run]"}},
     {{"label": "Exit demo",    "kind": "action", "tag": "[Quit]"}},
 ]
@@ -114,8 +133,12 @@ def selected_index():
 
 
 def current_style():
+    return SELECT_STYLE
+
+
+def is_dark_theme():
     item = settings[5]
-    return item["options"][item["index"]]
+    return item["options"][item["index"]] == "dark"
 
 
 def draw_dotted_hline(x, y, w):
@@ -210,7 +233,8 @@ def draw_footer():
     canvas.hline(6, 132, LANDSCAPE_W - 12, 0x00)
     canvas.fill_rect(0, 134, LANDSCAPE_W, 18, 0xff)
     if AUTO_DEMO:
-        canvas.text("AUTO  e-paper UI / " + epd.partial_profile, 8, 140, 0x00)
+        tag = "adaptive" if epd.adaptive_partial else epd.partial_profile
+        canvas.text("AUTO  e-paper / " + tag, 8, 140, 0x00)
     else:
         canvas.text("U/D:Sel L/R:Pg CTR:Open", 8, 140, 0x00)
     # Visual page pills on the right
@@ -282,31 +306,93 @@ def draw_popup():
     canvas.text("CTR:OK L:Back", POP_X + 12, POP_Y + POP_H - 12, 0x00)
 
 
+# Auto-detect framebuf.MONO_HLSB bit order (LSB-first or MSB-first)
+_probe_buf = bytearray([0xFF])
+_probe_fb = framebuf.FrameBuffer(_probe_buf, 8, 1, framebuf.MONO_HLSB)
+_probe_fb.pixel(0, 0, 0)
+_BIT_ORDER = "msb" if _probe_buf[0] == 0x7F else ("lsb" if _probe_buf[0] == 0xFE else "py")
+_rotate_rect_viper = None
+
+if micropython is not None and _BIT_ORDER == "lsb":
+    @micropython.viper
+    def _rotate_rect_viper(src: ptr8, dst: ptr8, x0: int, y0: int, x1: int, y1: int, invert_out: int):
+        # src: 296x152 (37 bytes/row), dst: 152x296 (19 bytes/row), bit 0 = leftmost (HLSB)
+        for y in range(y0, y1):
+            src_row = y * 37
+            tx = 151 - y
+            dst_col = tx >> 3
+            dst_mask = 1 << (tx & 7)
+            dst_inv = 0xFF ^ dst_mask
+            for x in range(x0, x1):
+                src_bit = 1 if (src[src_row + (x >> 3)] & (1 << (x & 7))) else 0
+                dst_idx = x * 19 + dst_col
+                if src_bit ^ invert_out:
+                    dst[dst_idx] = dst[dst_idx] | dst_mask
+                else:
+                    dst[dst_idx] = dst[dst_idx] & dst_inv
+elif micropython is not None and _BIT_ORDER == "msb":
+    @micropython.viper
+    def _rotate_rect_viper(src: ptr8, dst: ptr8, x0: int, y0: int, x1: int, y1: int, invert_out: int):
+        for y in range(y0, y1):
+            src_row = y * 37
+            tx = 151 - y
+            dst_col = tx >> 3
+            dst_mask = 0x80 >> (tx & 7)
+            dst_inv = 0xFF ^ dst_mask
+            for x in range(x0, x1):
+                src_bit = 1 if (src[src_row + (x >> 3)] & (0x80 >> (x & 7))) else 0
+                dst_idx = x * 19 + dst_col
+                if src_bit ^ invert_out:
+                    dst[dst_idx] = dst[dst_idx] | dst_mask
+                else:
+                    dst[dst_idx] = dst[dst_idx] & dst_inv
+
+print("Rotation engine:", ("viper-" + _BIT_ORDER) if _rotate_rect_viper is not None else "python")
+
+
 def sync_landscape_rect_to_epd(lx, ly, lw, lh):
-    x_end = min(LANDSCAPE_W, lx + lw)
-    y_end = min(LANDSCAPE_H, ly + lh)
-    for y in range(max(0, ly), y_end):
+    x0 = max(0, lx)
+    y0 = max(0, ly)
+    x1 = min(LANDSCAPE_W, lx + lw)
+    y1 = min(LANDSCAPE_H, ly + lh)
+    inv = 1 if is_dark_theme() else 0
+    if _rotate_rect_viper is not None:
+        _rotate_rect_viper(canvas_buf, epd.buffer_black, x0, y0, x1, y1, inv)
+        return
+    for y in range(y0, y1):
         target_x = LANDSCAPE_H - 1 - y
-        for x in range(max(0, lx), x_end):
-            epd.imageblack.pixel(target_x, x, canvas.pixel(x, y))
+        for x in range(x0, x1):
+            val = canvas.pixel(x, y)
+            epd.imageblack.pixel(target_x, x, (1 - val) if inv else val)
 
 
 def partial_landscape_rect(lx, ly, lw, lh):
+    t_rot0 = utime.ticks_ms()
     sync_landscape_rect_to_epd(lx, ly, lw, lh)
+    t_rot = utime.ticks_diff(utime.ticks_ms(), t_rot0)
     phys_x = LANDSCAPE_H - (ly + lh)
     phys_y = lx
     phys_w = lh
     phys_h = lw
     t0 = utime.ticks_ms()
     epd.display_partial(phys_x, phys_y, phys_w, phys_h)
-    return utime.ticks_diff(utime.ticks_ms(), t0)
+    t_epd = utime.ticks_diff(utime.ticks_ms(), t0)
+    return "{{}} [{{}}] (rot={{}}+epd={{}})".format(t_rot + t_epd, epd.last_partial_kind, t_rot, t_epd)
 
 
-def render_full():
+def render_full(white_start=False):
     draw_main_screen()
     if popup_open:
         draw_popup()
     epd.imagered.fill(0xff)
+    if white_start:
+        t0 = utime.ticks_ms()
+        epd.Clear(0xff, 0xff)
+        t_clr = utime.ticks_diff(utime.ticks_ms(), t0)
+        print("White full clear: {{}} ms (zero baked-black pixels!)".format(t_clr))
+        info = partial_landscape_rect(0, 0, LANDSCAPE_W, LANDSCAPE_H)
+        print("Initial fresh draw: {{}} ms".format(info))
+        return
     sync_landscape_rect_to_epd(0, 0, LANDSCAPE_W, LANDSCAPE_H)
     t0 = utime.ticks_ms()
     epd.display()
@@ -345,10 +431,14 @@ def close_popup(commit=False):
         item["index"] = popup_cursor
         if item["label"] == "LUT profile" and old_idx != popup_cursor:
             new_prof = item["options"][popup_cursor]
-            epd.set_partial_waveform(swap_polarity=SWAP_POLARITY, profile=new_prof)
+            if new_prof == "adaptive":
+                epd.adaptive_partial = True
+            else:
+                epd.adaptive_partial = False
+                epd.set_partial_waveform(swap_polarity=SWAP_POLARITY, profile=new_prof)
             redraw_all = True
             print("Switched LUT profile to:", new_prof)
-        if item["label"] == "Select style" and old_idx != popup_cursor:
+        if item["label"] == "Theme" and old_idx != popup_cursor:
             redraw_all = True
     popup_open = False
     draw_main_screen()
@@ -456,47 +546,264 @@ def read_button():
     return None
 
 
-print("Starting e-Paper Settings UI demo (auto={{}}, profile={{}}, style={{}}, swap={{}}, full_every={{}})".format(
-    AUTO_DEMO, PROFILE, SELECT_STYLE, SWAP_POLARITY, FULL_EVERY
+def apply_key_state_only(key):
+    # Apply a button event purely to UI state (returns dirty_rect or action string).
+    global page, row_in_page, popup_open, popup_cursor
+    if key == "BOOTSEL":
+        return "FULL"
+    if popup_open:
+        item = settings[selected_index()]
+        opts = item["options"]
+        if key in ("UP", "DOWN"):
+            prev = popup_cursor
+            delta = -1 if key == "UP" else 1
+            popup_cursor = (popup_cursor + delta) % len(opts)
+            if popup_cursor != prev:
+                return (POP_X + 4, POP_ROW_TOP, POP_W - 8, len(opts) * POP_ROW_STEP)
+            return None
+        if key == "CENTER":
+            old_idx = item["index"]
+            item["index"] = popup_cursor
+            redraw_all = False
+            if item["label"] == "LUT profile" and old_idx != popup_cursor:
+                new_prof = item["options"][popup_cursor]
+                if new_prof == "adaptive":
+                    epd.adaptive_partial = True
+                else:
+                    epd.adaptive_partial = False
+                    epd.set_partial_waveform(swap_polarity=SWAP_POLARITY, profile=new_prof)
+                redraw_all = True
+            if item["label"] == "Theme" and old_idx != popup_cursor:
+                redraw_all = True
+            popup_open = False
+            if redraw_all:
+                return (0, 0, LANDSCAPE_W, LANDSCAPE_H)
+            return (POP_X - 3, POP_Y, POP_W + POP_SHADOW + 3, POP_H + POP_SHADOW)
+        if key == "LEFT":
+            popup_open = False
+            return (POP_X - 3, POP_Y, POP_W + POP_SHADOW + 3, POP_H + POP_SHADOW)
+        return None
+
+    items_on_page = min(PAGE_SIZE, len(settings) - page * PAGE_SIZE)
+    if key == "UP":
+        if row_in_page > 0:
+            row_in_page -= 1
+            return (ROW_X, LIST_TOP, ROW_W, PAGE_SIZE * ROW_STEP)
+        elif page > 0:
+            page -= 1
+            row_in_page = PAGE_SIZE - 1
+            return (0, 0, LANDSCAPE_W, LANDSCAPE_H)
+        return None
+    if key == "DOWN":
+        if row_in_page + 1 < items_on_page:
+            row_in_page += 1
+            return (ROW_X, LIST_TOP, ROW_W, PAGE_SIZE * ROW_STEP)
+        elif page + 1 < total_pages():
+            page += 1
+            row_in_page = 0
+            return (0, 0, LANDSCAPE_W, LANDSCAPE_H)
+        return None
+    if key == "LEFT":
+        page = (page - 1) % total_pages()
+        row_in_page = 0
+        return (0, 0, LANDSCAPE_W, LANDSCAPE_H)
+    if key == "RIGHT":
+        page = (page + 1) % total_pages()
+        row_in_page = 0
+        return (0, 0, LANDSCAPE_W, LANDSCAPE_H)
+    if key == "CENTER":
+        item = settings[selected_index()]
+        if item["kind"] == "choice":
+            popup_open = True
+            popup_cursor = item["index"]
+            return (POP_X - 3, POP_Y, POP_W + POP_SHADOW + 3, POP_H + POP_SHADOW)
+        if item["kind"] == "toggle":
+            item["value"] = not item["value"]
+            y0 = LIST_TOP + row_in_page * ROW_STEP
+            return (ROW_X + ROW_W - 46, y0, 44, ROW_H)
+        if item["label"] == "Full refresh":
+            return "FULL"
+        if item["label"] == "Exit demo":
+            return "EXIT"
+    return None
+
+
+def union_rect(a, b):
+    if a is None:
+        return b
+    if b is None:
+        return a
+    x0 = min(a[0], b[0])
+    y0 = min(a[1], b[1])
+    x1 = max(a[0] + a[2], b[0] + b[2])
+    y1 = max(a[1] + a[3], b[1] + b[3])
+    return (x0, y0, x1 - x0, y1 - y0)
+
+
+def redraw_canvas_state():
+    draw_main_screen()
+    if popup_open:
+        draw_popup()
+
+
+print("Starting e-Paper Settings UI demo (auto={{}}, profile={{}}, theme={{}}, white_start={{}}, style={{}}, full_every={{}})".format(
+    AUTO_DEMO, PROFILE, THEME, WHITE_START, SELECT_STYLE, FULL_EVERY
 ))
-render_full()
+render_full(white_start=WHITE_START)
 
 if AUTO_DEMO:
     script = [
-        "DOWN", "DOWN",            # move to Poll cycle (only thin frame + left pill move!)
+        "DOWN", "DOWN",            # move to Poll cycle
         "CENTER",                  # open right radio popup
         "DOWN", "DOWN",            # pick 30s inside radio popup
         "CENTER",                  # commit & close popup
         "RIGHT",                   # switch to Page 2/2
-        "CENTER",                  # flip Status LED toggle switch!
+        "CENTER",                  # flip Status LED toggle switch
         "DOWN",                    # move to Select style
         "LEFT",                    # return to Page 1/2
     ]
     for step_key in script:
-        utime.sleep_ms(550)
+        utime.sleep_ms(350)
         led.toggle()
         if not handle_action(step_key):
             break
-    utime.sleep_ms(700)
+
+    # Demonstrate non-blocking input coalescing: while a partial update is in flight,
+    # 3 rapid DOWN presses arrive and collapse into ONE jump instead of 3 sequential waits!
+    utime.sleep_ms(400)
+    t_burst = utime.ticks_ms()
+    dirty = apply_key_state_only("DOWN")  # -> Auto sleep
+    redraw_canvas_state()
+    sync_landscape_rect_to_epd(dirty[0], dirty[1], dirty[2], dirty[3])
+    epd.start_partial(LANDSCAPE_H - (dirty[1] + dirty[3]), dirty[0], dirty[3], dirty[2])
+    # Simulate 2 more rapid presses arriving WHILE the panel is busy (overlapping CPU canvas draw + EPD!)
+    queued_rect = None
+    queued_rect = union_rect(queued_rect, apply_key_state_only("DOWN"))  # -> Poll cycle
+    queued_rect = union_rect(queued_rect, apply_key_state_only("DOWN"))  # -> LUT profile
+    redraw_canvas_state()  # drawn into back-buffer while SSD1680 is driving pass 1!
+    epd.finish_partial(wait=True)
+    t_first = utime.ticks_diff(utime.ticks_ms(), t_burst)
+    t_second0 = utime.ticks_ms()
+    sync_landscape_rect_to_epd(queued_rect[0], queued_rect[1], queued_rect[2], queued_rect[3])
+    epd.display_partial(LANDSCAPE_H - (queued_rect[1] + queued_rect[3]), queued_rect[0], queued_rect[3], queued_rect[2])
+    t_second = utime.ticks_diff(utime.ticks_ms(), t_second0)
+    print("Async coalescing (3 rapid DOWNs -> 2 passes, CPU overlapped): pass1={{}} ms [{{}}], pass2={{}} ms [{{}}]".format(
+        t_first, epd.last_partial_kind, t_second, epd.last_partial_kind
+    ))
+
+    utime.sleep_ms(500)
     print("Auto demo finished. Entering sleep.")
     epd.sleep()
 else:
-    print("Ready: UP/DOWN select, LEFT/RIGHT page, CENTER open/toggle, BOOTSEL full refresh.")
-    bootsel_was_pressed = False
+    # Dual-core interactive loop:
+    #   Core 1 polls physical buttons at 5ms intervals into a lock-protected queue
+    #   even while Core 0 / SSD1680 is busy driving a refresh.
+    #   Core 0 coalesces all queued presses while the panel is busy and starts the
+    #   next non-blocking partial refresh the instant BUSY drops.
+    key_queue = []
+    stop_core1 = [False]
+    queue_lock = _thread.allocate_lock() if _thread is not None else None
     bootsel_enabled = hasattr(rp2, "bootsel_button")
+
+    def core1_button_scanner():
+        prev_state = {{name: 1 for name in buttons}}
+        prev_bootsel = False
+        while not stop_core1[0]:
+            for name, pin in buttons.items():
+                val = pin.value()
+                if val == 0 and prev_state[name] == 1:
+                    utime.sleep_ms(18)
+                    if pin.value() == 0:
+                        led.toggle()
+                        queue_lock.acquire()
+                        key_queue.append(name)
+                        queue_lock.release()
+                prev_state[name] = val
+            if bootsel_enabled:
+                b = bool(rp2.bootsel_button())
+                if b and not prev_bootsel:
+                    led.toggle()
+                    queue_lock.acquire()
+                    key_queue.append("BOOTSEL")
+                    queue_lock.release()
+                prev_bootsel = b
+            utime.sleep_ms(5)
+
+    use_dual_core = _thread is not None and queue_lock is not None
+    if use_dual_core:
+        _thread.start_new_thread(core1_button_scanner, ())
+        print("Dual-core input scanner active on Core 1 (non-blocking coalescing enabled).")
+    else:
+        print("Single-core interactive mode active.")
+
+    print("Ready: UP/DOWN select (rapid-press skips frames!), LEFT/RIGHT page, CENTER open/toggle, BOOTSEL full refresh.")
+    last_activity = utime.ticks_ms()
+    pending_dirty = None
+    canvas_prepared = False
     running = True
-    while running:
-        if bootsel_enabled:
-            pressed = bool(rp2.bootsel_button())
-            if pressed and not bootsel_was_pressed:
-                render_full()
-            bootsel_was_pressed = pressed
-        key = read_button()
-        if key:
-            led.toggle()
-            running = handle_action(key)
+    try:
+        while running:
+            # Drain all queued keys from Core 1 (or poll on Core 0 if single-core)
+            batch = []
+            if use_dual_core:
+                queue_lock.acquire()
+                if key_queue:
+                    batch = key_queue[:]
+                    key_queue[:] = []
+                queue_lock.release()
+            else:
+                k = read_button()
+                if k:
+                    batch.append(k)
+
+            for key in batch:
+                last_activity = utime.ticks_ms()
+                res = apply_key_state_only(key)
+                if res == "EXIT":
+                    running = False
+                    break
+                if res == "FULL":
+                    epd.finish_partial(wait=True)
+                    render_full()
+                    pending_dirty = None
+                    canvas_prepared = False
+                elif res is not None:
+                    pending_dirty = union_rect(pending_dirty, res)
+                    canvas_prepared = False
+
+            if not running:
+                break
+
+            # Render next UI state into back-buffer canvas WHILE SSD1680 is still busy!
+            if pending_dirty is not None and not canvas_prepared:
+                redraw_canvas_state()
+                canvas_prepared = True
+
+            # Check if an in-flight partial refresh just completed (commits previous frame's baseline)
+            if epd._pending_partial is not None and not epd.is_busy():
+                epd.finish_partial(wait=False)
+
+            # Rotate & launch the prepared back-buffer the instant the panel is idle
+            if pending_dirty is not None and epd._pending_partial is None and not epd.is_busy():
+                lx, ly, lw, lh = pending_dirty
+                t0 = utime.ticks_ms()
+                sync_landscape_rect_to_epd(lx, ly, lw, lh)
+                epd.start_partial(LANDSCAPE_H - (ly + lh), lx, lh, lw)
+                t_kick = utime.ticks_diff(utime.ticks_ms(), t0)
+                print("Async kick [{{}}] (rot+spi={{}} ms, sel={{}})".format(
+                    epd.last_partial_kind, t_kick, settings[selected_index()]["label"]
+                ))
+                pending_dirty = None
+                canvas_prepared = False
+                last_activity = utime.ticks_ms()
+            elif KEEP_ANALOG and epd._pending_partial is None and utime.ticks_diff(utime.ticks_ms(), last_activity) > 3000:
+                epd.power_off_analog()
+
+            utime.sleep_ms(5)
+    finally:
+        stop_core1[0] = True
         utime.sleep_ms(20)
-    epd.sleep()
+        epd.sleep()
 """
 
 
@@ -533,9 +840,35 @@ def main() -> int:
     )
     parser.add_argument(
         "--profile",
-        choices=("turbo", "fast", "clean", "deep", "simple"),
-        default="turbo",
-        help="partial LUT waveform profile (default: turbo ~1.0s)",
+        choices=("adaptive", "ultra", "hyper", "fresh", "turbo", "fast", "clean", "deep", "simple"),
+        default="adaptive",
+        help="partial LUT waveform profile (default: adaptive baked/fresh auto-switch)",
+    )
+    parser.add_argument(
+        "--baked-profile",
+        default="fast",
+        help="strong erase profile used in adaptive mode when erasing full-baked black (default: fast)",
+    )
+    parser.add_argument(
+        "--fresh-profile",
+        default="fresh",
+        help="fast profile used in adaptive mode when erasing partial-drawn pixels (default: fresh)",
+    )
+    parser.add_argument(
+        "--theme",
+        choices=("light", "dark"),
+        default="light",
+        help="UI color theme: light (white bg / black text) or dark (black bg / white text)",
+    )
+    parser.add_argument(
+        "--baked-start",
+        action="store_true",
+        help="start with a full-refresh drawn page instead of a clean white Clear() + fresh draw",
+    )
+    parser.add_argument(
+        "--no-keep-analog",
+        action="store_true",
+        help="disable 0x22=0x0C keep-analog burst mode (power down analog after every frame)",
     )
     parser.add_argument(
         "--style",
@@ -580,10 +913,17 @@ def main() -> int:
             print("Failed to copy driver to Pico.", file=sys.stderr)
             return cp.returncode
 
+    is_adaptive = (args.profile == "adaptive")
     script_source = PICO_DEMO_TEMPLATE.format(
         auto_demo=args.auto,
         swap_polarity=args.swap_polarity,
-        profile=args.profile,
+        profile="fast" if is_adaptive else args.profile,
+        adaptive=is_adaptive,
+        baked_profile=args.baked_profile,
+        fresh_profile=args.fresh_profile,
+        keep_analog=not args.no_keep_analog,
+        white_start=not args.baked_start,
+        theme=args.theme,
         shake_frames=args.shake_frames,
         shake_pairs=args.shake_pairs,
         reset_frames=args.reset_frames,

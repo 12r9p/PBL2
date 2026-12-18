@@ -29,6 +29,10 @@
 from machine import Pin, SPI
 import framebuf
 import utime
+try:
+    import micropython
+except ImportError:
+    micropython = None
 
 # Display resolution (SSD1680, 2.66-inch 3-color B/W/R panel)
 EPD_WIDTH       = 152
@@ -42,9 +46,11 @@ BUSY_PIN        = 13
 # SSD1680 Display Update Control 2 (0x22) option bytes:
 #   Bit7: Enable clock, Bit6: Enable analog, Bit5: Load temp, Bit4: Load OTP LUT,
 #   Bit3: Display Mode 2, Bit2: Display start, Bit1: Disable analog, Bit0: Disable clock
-_UPDATE_FULL_OTP        = 0xF7  # Clock+Analog ON, Load temp+OTP Mode 1, Display, Power OFF
-_UPDATE_PREPARE_ANALOG  = 0xC0  # Clock+Analog ON only (no display activation)
-_UPDATE_PARTIAL_MODE2   = 0x0F  # Display Mode 2 using loaded 0x32 LUT, then Power OFF
+_UPDATE_FULL_OTP            = 0xF7  # Clock+Analog ON, Load temp+OTP Mode 1, Display, Power OFF
+_UPDATE_PREPARE_ANALOG      = 0xC0  # Clock+Analog ON only (no display activation)
+_UPDATE_PARTIAL_MODE2       = 0x0F  # Display Mode 2 using loaded 0x32 LUT, then Power OFF
+_UPDATE_PARTIAL_KEEP_ANALOG = 0x0C  # Display Mode 2 keeping Clock+Analog ON for rapid bursts
+_UPDATE_POWER_OFF_ANALOG    = 0x03  # Disable Analog + Clock cleanly after a burst
 
 # SSD1680 Display Option (0x37) for Display Mode 2 + RAM Ping-Pong enable (byte 5 bit 6)
 _DISPLAY_OPTION_PARTIAL = bytes((0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00))
@@ -66,10 +72,13 @@ _DISPLAY_OPTION_PARTIAL = bytes((0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00,
 #     LUT2, tiny keep_black on LUT0) paired with keep_white (VSL on LUT1/LUT3) so
 #     white background self-cleans faint black traces on every update.
 PARTIAL_PROFILES = {
-    "clean":  (5, 2, 10, 42, 22, 7, 2, 4, 0x6, 0x4),  # crisp black & bright white (~1.35s)
-    "turbo":  (4, 1,  6, 26, 16, 6, 2, 3, 0x6, 0x4),  # sub-second ~0.9s fast UI response
-    "fast":   (4, 2,  8, 32, 18, 6, 2, 4, 0x6, 0x4),  # ~1.05s balanced fast
-    "deep":   (6, 2, 14, 56, 24, 8, 3, 5, 0x6, 0x4),  # strongest erase (~1.8s)
+    "clean":  (5, 2, 10, 42, 22, 7, 2, 4, 0x6, 0x4),  # crisp black & bright white (~1.15s)
+    "fast":   (4, 2,  8, 34, 20, 6, 2, 4, 0x6, 0x4),  # strong erase for baked pixels (~0.85s)
+    "turbo":  (4, 1,  6, 28, 18, 6, 2, 3, 0x6, 0x4),  # balanced sub-second (~0.68s)
+    "fresh":  (3, 1,  3, 24, 19, 7, 2, 3, 0x7, 0x5),  # tuned for partial-drawn pixels (~0.43s, dark black)
+    "hyper":  (3, 1,  4, 24, 15, 5, 2, 3, 0x7, 0x5),  # ~0.38s light partial
+    "ultra":  (2, 1,  2, 20, 14, 4, 2, 2, 0x7, 0x6),  # ~0.30s extreme-speed UI
+    "deep":   (6, 2, 14, 56, 24, 8, 3, 5, 0x6, 0x4),  # strongest erase (~1.5s)
     "simple": (0, 0,  0, 40, 22, 6, 0, 3, 0x4, 0x4),  # single-pulse + white clean
 }
 
@@ -79,7 +88,7 @@ def build_partial_lut(swap_polarity=False, profile="clean",
                       reset_frames=None, white_frames=None, black_frames=None,
                       finish_black=None, keep_black=None, keep_white=None,
                       frames=None, repeats=None, frame_rate_code=None,
-                      vgh=0x17, vsh1=0x41, vsh2=0xB0, vsl=0x32, vcom=0x36):
+                      vgh=0x17, vsh1=0x41, vsh2=0xB0, vsl=0x32, vcom=0x24):
     """Build a 159-byte SSD1680 differential B/W partial LUT tuned for 3-color panels.
 
     RAM 0x24 polarity matches SSD1680 / EPD_2in66b.c: 1 = white, 0 = black.
@@ -231,10 +240,55 @@ def build_partial_lut(swap_polarity=False, profile="clean",
 
 WF_PARTIAL_2IN66 = build_partial_lut()
 
+_viper_erases_baked = None
+_viper_commit_partial = None
+_viper_invert_copy = None
+
+if micropython is not None:
+    @micropython.viper
+    def _viper_erases_baked(baked: ptr8, old_b: ptr8, new_b: ptr8,
+                            bytes_per_row: int, start_byte: int, row_bytes: int,
+                            y0: int, y1: int) -> int:
+        for row in range(y0, y1):
+            offset = row * bytes_per_row + start_byte
+            end = offset + row_bytes
+            i = offset
+            while i < end:
+                if baked[i] & (old_b[i] ^ 0xFF) & new_b[i]:
+                    return 1
+                i += 1
+        return 0
+
+    @micropython.viper
+    def _viper_commit_partial(baked: ptr8, old_b: ptr8, new_b: ptr8,
+                              bytes_per_row: int, start_byte: int, row_bytes: int,
+                              y0: int, y1: int):
+        for row in range(y0, y1):
+            offset = row * bytes_per_row + start_byte
+            end = offset + row_bytes
+            i = offset
+            while i < end:
+                nv = new_b[i]
+                changed = old_b[i] ^ nv
+                if changed:
+                    baked[i] = baked[i] & (changed ^ 0xFF)
+                    old_b[i] = nv
+                i += 1
+
+    @micropython.viper
+    def _viper_invert_copy(src: ptr8, dst: ptr8, length: int):
+        i = 0
+        while i < length:
+            dst[i] = src[i] ^ 0xFF
+            i += 1
+
 
 class EPD_2in66_B:
     def __init__(self, partial_swap_polarity=False, partial_profile="clean",
-                 partial_frames=None, partial_repeats=None):
+                 partial_frames=None, partial_repeats=None,
+                 spi_baudrate=20_000_000, keep_analog_in_partial=False,
+                 adaptive_partial=False, baked_erase_profile="fast",
+                 fresh_partial_profile="fresh", vcom=0x24):
         self.reset_pin = Pin(RST_PIN, Pin.OUT)
 
         self.busy_pin = Pin(BUSY_PIN, Pin.IN, Pin.PULL_UP)
@@ -243,15 +297,32 @@ class EPD_2in66_B:
         self.height = EPD_HEIGHT
         self.partial_swap_polarity = partial_swap_polarity
         self.partial_profile = partial_profile
+        self.keep_analog_in_partial = keep_analog_in_partial
+        self.adaptive_partial = adaptive_partial
+        self._analog_warm = False
+        self._loaded_lut = None
+        self._pending_partial = None
+        self.last_partial_kind = partial_profile
         self.lut = build_partial_lut(
             swap_polarity=partial_swap_polarity,
             profile=partial_profile,
             frames=partial_frames,
             repeats=partial_repeats,
+            vcom=vcom,
+        )
+        self.lut_baked = build_partial_lut(
+            swap_polarity=partial_swap_polarity,
+            profile=baked_erase_profile,
+            vcom=vcom,
+        )
+        self.lut_fresh = build_partial_lut(
+            swap_polarity=partial_swap_polarity,
+            profile=fresh_partial_profile,
+            vcom=vcom,
         )
 
         self.spi = SPI(1)
-        self.spi.init(baudrate=4000_000)
+        self.spi.init(baudrate=spi_baudrate)
         self.dc_pin = Pin(DC_PIN, Pin.OUT)
 
         frame_bytes = self.height * self.width // 8
@@ -264,6 +335,9 @@ class EPD_2in66_B:
 
         # Tracks the B/W frame currently visible on the panel (framebuf polarity: 1=white, 0=black).
         self._displayed_black = bytearray(b'\xff' * frame_bytes)
+        # Bitmask of pixels whose black state was laid down by a full 20s refresh (1 = full-baked black).
+        # Erasing full-baked black takes a stronger pulse than erasing partial-drawn black.
+        self._full_baked_black = bytearray(frame_bytes)
         self._last_partial_rect = None
         self._has_full_frame = False
         self.partial_mode = False
@@ -277,10 +351,11 @@ class EPD_2in66_B:
                              reset_frames=None, white_frames=None, black_frames=None,
                              finish_black=None, keep_black=None, keep_white=None,
                              frames=None, repeats=None, frame_rate_code=None,
-                             vgh=0x17, vsh1=0x41, vsh2=0xB0, vsl=0x32, vcom=0x36):
+                             vgh=0x17, vsh1=0x41, vsh2=0xB0, vsl=0x32, vcom=0x24):
         """Rebuild the partial LUT at runtime (handy for bench tuning on real hardware)."""
         self.partial_swap_polarity = swap_polarity
         self.partial_profile = profile
+        self._loaded_lut = None
         self.lut = build_partial_lut(
             swap_polarity=swap_polarity,
             profile=profile,
@@ -301,6 +376,15 @@ class EPD_2in66_B:
             vsl=vsl,
             vcom=vcom,
         )
+
+    def configure_adaptive_waveforms(self, baked_profile="fast", fresh_profile="fresh",
+                                     swap_polarity=None, vcom=0x24):
+        """Configure the two LUTs used when adaptive_partial=True."""
+        if swap_polarity is None:
+            swap_polarity = self.partial_swap_polarity
+        self.lut_baked = build_partial_lut(swap_polarity=swap_polarity, profile=baked_profile, vcom=vcom)
+        self.lut_fresh = build_partial_lut(swap_polarity=swap_polarity, profile=fresh_profile, vcom=vcom)
+        self._loaded_lut = None
 
     def digital_write(self, pin, value):
         pin.value(value)
@@ -371,13 +455,12 @@ class EPD_2in66_B:
         self.send_data((y_start & 0x100) >> 8)
 
     def ReadBusy(self, timeout_ms=30000):
-        utime.sleep_ms(2)
+        utime.sleep_ms(1)
         start = utime.ticks_ms()
         while self.busy_pin.value() == 1:      # 0: idle, 1: busy
             if utime.ticks_diff(utime.ticks_ms(), start) > timeout_ms:
                 raise RuntimeError('e-Paper busy timeout')
-            utime.sleep_ms(5)
-        utime.sleep_ms(2)
+            utime.sleep_ms(1)
 
     def TurnOnDisplay(self, option=_UPDATE_FULL_OTP):
         self.send_command(0x22)
@@ -451,12 +534,13 @@ class EPD_2in66_B:
                     out_index += 1
         self.send_data1(payload)
 
-    def _prepare_partial_controller(self):
+    def _prepare_partial_controller(self, lut=None):
         """Wake controller analog rails and load the custom partial LUT without drawing."""
+        active_lut = self.lut if lut is None else lut
         self._reset_pulse()
         self.ReadBusy()
         self._configure_panel_geometry()
-        self.set_lut(self.lut)
+        self.set_lut(active_lut)
 
         self.send_command(0x37)
         self.send_data1(_DISPLAY_OPTION_PARTIAL)
@@ -466,12 +550,145 @@ class EPD_2in66_B:
 
         # Enable clock + analog ONLY (0xC0); do not trigger a display refresh here.
         self.TurnOnDisplay(_UPDATE_PREPARE_ANALOG)
+        self._analog_warm = True
+        self._loaded_lut = active_lut
+
+    def _window_erases_baked_black(self, x0, y0, x1, y1):
+        """Return True if any full-refresh-baked black pixel in the window turns white."""
+        bytes_per_row = self.width // 8
+        start_byte = x0 // 8
+        row_bytes = (x1 - x0) // 8
+        if _viper_erases_baked is not None:
+            return bool(_viper_erases_baked(
+                self._full_baked_black, self._displayed_black, self.buffer_black,
+                bytes_per_row, start_byte, row_bytes, y0, y1
+            ))
+        baked = self._full_baked_black
+        old_b = self._displayed_black
+        new_b = self.buffer_black
+        for row in range(y0, y1):
+            offset = row * bytes_per_row + start_byte
+            for col in range(row_bytes):
+                idx = offset + col
+                if baked[idx] & (~old_b[idx]) & new_b[idx]:
+                    return True
+        return False
+
+    def is_busy(self):
+        """Non-blocking check: True while the SSD1680 controller is actively driving the panel."""
+        return self.busy_pin.value() == 1
+
+    def finish_partial(self, wait=True):
+        """Finalize a non-blocking start_partial() once the panel becomes idle."""
+        if self._pending_partial is None:
+            return True
+        if wait:
+            self.ReadBusy()
+        elif self.is_busy():
+            return False
+
+        x0, y0, x1, y1 = self._pending_partial
+        self._pending_partial = None
+
+        bytes_per_row = self.width // 8
+        start_byte = x0 // 8
+        row_bytes = (x1 - x0) // 8
+        if _viper_commit_partial is not None:
+            _viper_commit_partial(
+                self._full_baked_black, self._displayed_black, self.buffer_black,
+                bytes_per_row, start_byte, row_bytes, y0, y1
+            )
+        else:
+            baked = self._full_baked_black
+            old_b = self._displayed_black
+            new_b = self.buffer_black
+            for row in range(y0, y1):
+                offset = row * bytes_per_row + start_byte
+                for col in range(row_bytes):
+                    idx = offset + col
+                    changed = old_b[idx] ^ new_b[idx]
+                    if changed:
+                        baked[idx] &= (~changed) & 0xFF
+                        old_b[idx] = new_b[idx]
+        self._last_partial_rect = (x0, y0, x1, y1)
+
+        self.partial_update_count += 1
+        if self.partial_full_refresh_limit and self.partial_update_count >= self.partial_full_refresh_limit:
+            self.display()
+        return True
+
+    def start_partial(self, x, y, width, height):
+        """Non-blocking partial refresh: uploads RAM and triggers 0x20, then returns immediately.
+
+        While is_busy() is True, the caller (or Core 0 in dual-core mode) can continue
+        polling buttons, coalescing rapid key presses, or preparing the next frame.
+        Call finish_partial() (or the next start_partial/display) once idle.
+        """
+        if self._pending_partial is not None:
+            self.finish_partial(wait=True)
+
+        if not self._has_full_frame:
+            self.display()
+            return False
+
+        x0 = max(0, (x // 8) * 8)
+        y0 = max(0, y)
+        x1 = min(self.width, ((x + width + 7) // 8) * 8)
+        y1 = min(self.height, y + height)
+        if x0 >= x1 or y0 >= y1:
+            return False
+
+        if self.adaptive_partial:
+            if self._window_erases_baked_black(x0, y0, x1, y1):
+                active_lut = self.lut_baked
+                self.last_partial_kind = "BAKED"
+            else:
+                active_lut = self.lut_fresh
+                self.last_partial_kind = "FRESH"
+        else:
+            active_lut = self.lut
+            self.last_partial_kind = self.partial_profile
+
+        if not self.partial_mode:
+            self.init_partial(lut=active_lut)
+        else:
+            if not (self.keep_analog_in_partial and self._analog_warm):
+                self._prepare_partial_controller(lut=active_lut)
+            elif self._loaded_lut is not active_lut:
+                self.set_lut(active_lut)
+                self._loaded_lut = active_lut
+            if self._last_partial_rect is not None:
+                px0, py0, px1, py1 = self._last_partial_rect
+                self._write_plane(0x26, self._displayed_black, px0, py0, px1, py1, invert=False)
+                self._write_plane(0x24, self._displayed_black, px0, py0, px1, py1, invert=False)
+
+        self._write_plane(0x26, self._displayed_black, x0, y0, x1, y1, invert=False)
+        self._write_plane(0x24, self.buffer_black, x0, y0, x1, y1, invert=False)
+
+        option = _UPDATE_PARTIAL_KEEP_ANALOG if self.keep_analog_in_partial else _UPDATE_PARTIAL_MODE2
+        self._analog_warm = bool(self.keep_analog_in_partial)
+        self.send_command(0x22)
+        self.send_data(option)
+        self.send_command(0x20)
+        self._pending_partial = (x0, y0, x1, y1)
+        return True
+
+    def power_off_analog(self):
+        """Safely power down analog rails after a keep_analog_in_partial burst."""
+        if self._pending_partial is not None:
+            self.finish_partial(wait=True)
+        if self._analog_warm:
+            self.TurnOnDisplay(_UPDATE_POWER_OFF_ANALOG)
+            self._analog_warm = False
 
     def init(self):
         print('init')
+        self._pending_partial = None
         self.partial_mode = False
         self.partial_update_count = 0
         self._last_partial_rect = None
+        self._analog_warm = False
+        self._loaded_lut = None
         self.reset()
         self.ReadBusy()
         self.send_command(0x12)  # SWRESET
@@ -482,12 +699,12 @@ class EPD_2in66_B:
         self.SetCursor(0, 0)
         self.ReadBusy()
 
-    def init_partial(self):
+    def init_partial(self, lut=None):
         """Enter SSD1680 Display Mode 2 and synchronize 0x26 (OLD) and 0x24 (NEW) RAM."""
         self.partial_mode = False
         self.partial_update_count = 0
         self._last_partial_rect = None
-        self._prepare_partial_controller()
+        self._prepare_partial_controller(lut=lut)
 
         # Sync both RAM banks to the currently visible B/W image (1=white, 0=black)
         # so pixels outside any partial window see OLD == NEW (LUT0/LUT3 -> 0V).
@@ -496,55 +713,9 @@ class EPD_2in66_B:
         self.partial_mode = True
 
     def display_partial(self, x, y, width, height):
-        """Refresh a rectangular black/white area in physical panel coordinates.
-
-        Uses SSD1680 Display Mode 2 with a custom B/W-only differential LUT.
-        Coordinates are clipped to the panel and X is expanded to byte boundaries.
-        """
-        if not self._has_full_frame:
-            # SSD1680 requires an initial full refresh to establish a clean baseline.
-            self.display()
-            return
-
-        x0 = max(0, (x // 8) * 8)
-        y0 = max(0, y)
-        x1 = min(self.width, ((x + width + 7) // 8) * 8)
-        y1 = min(self.height, y + height)
-        if x0 >= x1 or y0 >= y1:
-            return
-
-        if not self.partial_mode:
-            self.init_partial()
-        else:
-            self._prepare_partial_controller()
-            # While the controller clock is active (after 0xC0), ensure the previous
-            # partial window has OLD == NEW == _displayed_black so it is never re-driven.
-            if self._last_partial_rect is not None:
-                px0, py0, px1, py1 = self._last_partial_rect
-                self._write_plane(0x26, self._displayed_black, px0, py0, px1, py1, invert=False)
-                self._write_plane(0x24, self._displayed_black, px0, py0, px1, py1, invert=False)
-
-        # Explicitly populate OLD (0x26) and NEW (0x24) for the target window so the
-        # differential transition is deterministic regardless of Ping-Pong bank state.
-        self._write_plane(0x26, self._displayed_black, x0, y0, x1, y1, invert=False)
-        self._write_plane(0x24, self.buffer_black, x0, y0, x1, y1, invert=False)
-
-        # Execute Display Mode 2 with our 0x32 LUT, then disable analog & clock.
-        self.TurnOnDisplay(_UPDATE_PARTIAL_MODE2)
-
-        # Record the updated baseline locally; controller RAM sync for this window runs
-        # at the start of the next partial update while the clock is guaranteed ON.
-        bytes_per_row = self.width // 8
-        start_byte = x0 // 8
-        row_bytes = (x1 - x0) // 8
-        for row in range(y0, y1):
-            offset = row * bytes_per_row + start_byte
-            self._displayed_black[offset:offset + row_bytes] = self.buffer_black[offset:offset + row_bytes]
-        self._last_partial_rect = (x0, y0, x1, y1)
-
-        self.partial_update_count += 1
-        if self.partial_full_refresh_limit and self.partial_update_count >= self.partial_full_refresh_limit:
-            self.display()
+        """Blocking partial refresh wrapper over start_partial() + finish_partial()."""
+        if self.start_partial(x, y, width, height):
+            self.finish_partial(wait=True)
 
     def display_fast(self):
         """Refresh the black/white frame with the fast partial waveform.
@@ -558,6 +729,8 @@ class EPD_2in66_B:
         self.display_partial(0, 0, self.width, self.height)
 
     def display(self):
+        if self._pending_partial is not None:
+            self.finish_partial(wait=True)
         if self.partial_mode:
             self.init()
 
@@ -574,10 +747,19 @@ class EPD_2in66_B:
 
         self.TurnOnDisplay(_UPDATE_FULL_OTP)
         self._displayed_black[:] = self.buffer_black
+        if _viper_invert_copy is not None:
+            _viper_invert_copy(self.buffer_black, self._full_baked_black, len(self.buffer_black))
+        else:
+            baked = self._full_baked_black
+            src_b = self.buffer_black
+            for i in range(len(src_b)):
+                baked[i] = (~src_b[i]) & 0xFF
         self._has_full_frame = True
         self.red_plane_visible = red_plane_visible
 
     def Clear(self, colorblack, colorred):
+        if self._pending_partial is not None:
+            self.finish_partial(wait=True)
         if self.partial_mode:
             self.init()
 
@@ -594,14 +776,17 @@ class EPD_2in66_B:
         self.TurnOnDisplay(_UPDATE_FULL_OTP)
         fill_black = colorblack & 0xff
         fill_red = colorred & 0xff
+        baked_fill = (~fill_black) & 0xff
         for i in range(frame_bytes):
             self.buffer_black[i] = fill_black
             self.buffer_red[i] = fill_red
             self._displayed_black[i] = fill_black
+            self._full_baked_black[i] = baked_fill
         self._has_full_frame = True
         self.red_plane_visible = fill_red != 0xff
 
     def sleep(self):
+        self.power_off_analog()
         self.send_command(0x10)  # deep sleep
         self.send_data(0x01)
 
