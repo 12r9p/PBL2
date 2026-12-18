@@ -250,15 +250,20 @@ def save_settings(data, path="settings.json"):
 # Mixed Japanese (12x12 bitmap) + ASCII (8x8 framebuf) text rendering
 # ---------------------------------------------------------------------------
 
+def _has_native_24():
+    return jp_font is not None and hasattr(jp_font, "DATA24") and hasattr(jp_font, "ASCII24")
+
+
 def text_width(text, scale=1):
-    """Return pixel width of a mixed ASCII (8px) / Japanese (12px) string."""
+    """Return pixel width of a mixed ASCII / Japanese string (uses native 24px metrics for scale=2)."""
     s = max(1, int(scale))
+    native24 = (s == 2) and _has_native_24()
     w = 0
     for ch in str(text):
         if ord(ch) < 0x80:
-            w += 8 * s
+            w += jp_font.ASCII24_W if native24 else (8 * s)
         elif jp_font is not None:
-            w += jp_font.FONT_W * s
+            w += jp_font.FONT24_W if native24 else (jp_font.FONT_W * s)
         else:
             w += 8 * s
     return w
@@ -267,11 +272,17 @@ def text_width(text, scale=1):
 def clip_text(text, max_px, scale=1):
     """Clip a mixed ASCII/Japanese string so its pixel width fits within max_px."""
     sc = max(1, int(scale))
+    native24 = (sc == 2) and _has_native_24()
     s = str(text)
     w = 0
     out = []
     for ch in s:
-        cw = (8 if (ord(ch) < 0x80 or jp_font is None) else jp_font.FONT_W) * sc
+        if ord(ch) < 0x80:
+            cw = jp_font.ASCII24_W if native24 else (8 * sc)
+        elif jp_font is not None:
+            cw = jp_font.FONT24_W if native24 else (jp_font.FONT_W * sc)
+        else:
+            cw = 8 * sc
         if w + cw > max_px:
             break
         out.append(ch)
@@ -282,6 +293,7 @@ def clip_text(text, max_px, scale=1):
 def wrap_text(text, max_px, max_lines=3, scale=1):
     """Wrap mixed ASCII/Japanese text into lines fitting within max_px."""
     sc = max(1, int(scale))
+    native24 = (sc == 2) and _has_native_24()
     lines = []
     for para in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         if not para:
@@ -291,7 +303,12 @@ def wrap_text(text, max_px, max_lines=3, scale=1):
         cur = []
         w = 0
         for ch in para:
-            cw = (8 if (ord(ch) < 0x80 or jp_font is None) else jp_font.FONT_W) * sc
+            if ord(ch) < 0x80:
+                cw = jp_font.ASCII24_W if native24 else (8 * sc)
+            elif jp_font is not None:
+                cw = jp_font.FONT24_W if native24 else (jp_font.FONT_W * sc)
+            else:
+                cw = 8 * sc
             if cur and w + cw > max_px:
                 lines.append("".join(cur))
                 if len(lines) >= max_lines:
@@ -309,7 +326,7 @@ def wrap_text(text, max_px, max_lines=3, scale=1):
 
 
 def _draw_ascii_scaled(fb, text, x, y, color, scale):
-    """Draw 8x8 framebuf ASCII string scaled by integer factor (e.g. scale=2 -> 16x16)."""
+    """Draw 8x8 framebuf ASCII string scaled by integer factor (fallback if ASCII24 absent)."""
     if not text:
         return
     w = len(text) * 8
@@ -323,12 +340,66 @@ def _draw_ascii_scaled(fb, text, x, y, color, scale):
                 fb.fill_rect(x + rx * scale, y + ry * scale, scale, scale, color)
 
 
+def _draw_native_24(fb, s, x, y, color):
+    """Draw high-resolution native 24x24 Japanese + 12x24 ASCII Hiragino bitmap glyphs."""
+    cx = x
+    data24 = jp_font.DATA24
+    ascii24 = jp_font.ASCII24
+    get_off24 = jp_font.get_glyph24_offset
+    aw = jp_font.ASCII24_W
+    ab = jp_font.ASCII24_BYTES
+    fw = jp_font.FONT24_W
+    fh = jp_font.FONT24_H
+
+    for ch in s:
+        code = ord(ch)
+        if 0x20 <= code <= 0x7E:
+            off = (code - 0x20) * ab
+            for row in range(fh):
+                bits = (ascii24[off] << 8) | ascii24[off + 1]
+                off += 2
+                if bits:
+                    ry = y + row
+                    for col in range(aw):
+                        if bits & (0x8000 >> col):
+                            fb.pixel(cx + col, ry, color)
+            cx += aw
+        elif code < 0x80:
+            cx += aw
+        else:
+            off = get_off24(ch)
+            if off >= 0:
+                for row in range(fh):
+                    bits = (data24[off] << 16) | (data24[off + 1] << 8) | data24[off + 2]
+                    off += 3
+                    if bits:
+                        ry = y + row
+                        for col in range(fw):
+                            if bits & (0x800000 >> col):
+                                fb.pixel(cx + col, ry, color)
+                cx += fw
+            else:
+                off = (ord("?") - 0x20) * ab
+                for row in range(fh):
+                    bits = (ascii24[off] << 8) | ascii24[off + 1]
+                    off += 2
+                    if bits:
+                        ry = y + row
+                        for col in range(aw):
+                            if bits & (0x8000 >> col):
+                                fb.pixel(cx + col, ry, color)
+                cx += aw
+
+
 def draw_text(fb, text, x, y, color=COLOR_BLACK, scale=1):
-    """Draw mixed Japanese (12x12) and ASCII (8x8, baseline-aligned) text at 1x or 2x scale."""
+    """Draw mixed Japanese and ASCII text (native 12px for scale=1, native 24px for scale=2)."""
     s = str(text)
     if not s:
         return
     sc = max(1, int(scale))
+    if sc == 2 and _has_native_24():
+        _draw_native_24(fb, s, x, y, color)
+        return
     has_non_ascii = False
     for ch in s:
         if ord(ch) >= 0x80:
@@ -1289,6 +1360,9 @@ class Menu:
     def total_pages(self):
         return max(1, (len(self.items) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
 
+    def _row_width(self):
+        return (self.ROW_W - 10) if self.total_pages() > 1 else self.ROW_W
+
     def selected_index(self):
         if not self.items:
             return 0
@@ -1354,36 +1428,54 @@ class Menu:
         fb = self.display.canvas
         item_idx = self.page * self.PAGE_SIZE + slot
         y = self.LIST_TOP + slot * self.ROW_STEP
+        rw = self._row_width()
         is_sel = (slot == self.row_in_page) and (item_idx < len(self.items))
 
-        fb.fill_rect(self.ROW_X, y, self.ROW_W, self.ROW_STEP, COLOR_WHITE)
+        fb.fill_rect(self.ROW_X, y, rw, self.ROW_STEP, COLOR_WHITE)
         if item_idx >= len(self.items):
             return
         item = self.items[item_idx]
 
         if is_sel:
-            self._draw_round_rect(self.ROW_X, y, self.ROW_W, self.ROW_H)
+            self._draw_round_rect(self.ROW_X, y, rw, self.ROW_H)
             fb.fill_rect(self.ROW_X + 2, y + 3, 4, self.ROW_H - 6, COLOR_BLACK)
             fb.text(">", self.ROW_X + 10, y + 7, COLOR_BLACK)
         elif slot < self.PAGE_SIZE - 1:
-            self._draw_dotted_hline(self.ROW_X + 6, y + self.ROW_H + 2, self.ROW_W - 12)
+            self._draw_dotted_hline(self.ROW_X + 6, y + self.ROW_H + 2, rw - 12)
 
         right_w = 0
         if item.kind == "toggle":
-            self._draw_toggle(self.ROW_X + self.ROW_W - 42, y + 5, item.value)
+            self._draw_toggle(self.ROW_X + rw - 42, y + 5, item.value)
             right_w = 48
         elif item.kind == "choice":
             val = item.value + " >"
             right_w = text_width(val) + 12
-            draw_text(fb, val, self.ROW_X + self.ROW_W - 8 - text_width(val), y + 5, COLOR_BLACK)
+            draw_text(fb, val, self.ROW_X + rw - 8 - text_width(val), y + 5, COLOR_BLACK)
         else:
             val = item.tag
             if val:
                 right_w = text_width(val) + 12
-                draw_text(fb, val, self.ROW_X + self.ROW_W - 8 - text_width(val), y + 5, COLOR_BLACK)
+                draw_text(fb, val, self.ROW_X + rw - 8 - text_width(val), y + 5, COLOR_BLACK)
 
-        max_label_px = max(60, self.ROW_W - 26 - right_w)
+        max_label_px = max(60, rw - 26 - right_w)
         draw_text(fb, clip_text(item.label, max_label_px), self.ROW_X + 22, y + 5, COLOR_BLACK)
+
+    def _draw_scrollbar(self):
+        pages = self.total_pages()
+        if pages <= 1:
+            return
+        fb = self.display.canvas
+        sx = LANDSCAPE_WIDTH - 13
+        sy = self.LIST_TOP
+        sw = 7
+        sh = self.PAGE_SIZE * self.ROW_STEP - 4
+        fb.fill_rect(sx - 1, sy, sw + 2, sh, COLOR_WHITE)
+        self._draw_round_rect(sx, sy, sw, sh)
+        inner_h = sh - 4
+        thumb_h = max(14, inner_h // pages)
+        travel = max(0, inner_h - thumb_h)
+        thumb_y = sy + 2 + (travel * self.page) // max(1, pages - 1)
+        fb.fill_rect(sx + 2, thumb_y, sw - 4, thumb_h, COLOR_BLACK)
 
     def _draw_footer(self):
         fb = self.display.canvas
@@ -1395,20 +1487,7 @@ class Menu:
             hint = "上下:選択 右:開く 左:戻る"
         else:
             hint = "上下:選択 右/決定:開く"
-
-        pages = self.total_pages()
-        pills_w = 0
-        if pages > 1:
-            step = 14 if pages <= 5 else 10
-            pill_w = 10 if pages <= 5 else 7
-            pills_w = pages * step + 12
-            px = LANDSCAPE_WIDTH - 8 - pages * step
-            for p in range(pages):
-                if p == self.page:
-                    fb.fill_rect(px + p * step, 141, pill_w, 6, COLOR_BLACK)
-                else:
-                    fb.rect(px + p * step, 141, pill_w, 6, COLOR_BLACK)
-        draw_text(fb, clip_text(hint, LANDSCAPE_WIDTH - 16 - pills_w), 8, 137, COLOR_BLACK)
+        draw_text(fb, clip_text(hint, LANDSCAPE_WIDTH - 16), 8, 137, COLOR_BLACK)
 
     def _draw_popup_row(self, opt_idx):
         fb = self.display.canvas
@@ -1459,6 +1538,7 @@ class Menu:
         self._draw_header()
         for slot in range(self.PAGE_SIZE):
             self._draw_main_row(slot)
+        self._draw_scrollbar()
         self._draw_footer()
         if self.popup_open:
             self._draw_popup()
@@ -1577,7 +1657,7 @@ class Menu:
                 item.value = not item.value
                 y0 = self.LIST_TOP + self.row_in_page * self.ROW_STEP
                 cb = (lambda it=item: it.on_change(it.value)) if item.on_change else None
-                return (self.ROW_X + self.ROW_W - 46, y0, 44, self.ROW_H), cb
+                return (self.ROW_X + self._row_width() - 46, y0, 44, self.ROW_H), cb
             if item.kind == "action":
                 return None, item.on_select
         return None, None
