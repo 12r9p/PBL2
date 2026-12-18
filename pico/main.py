@@ -185,6 +185,7 @@ def draw_pairing(display, claim_url, status="スマホでQRを読取"):
         "PAIR DEVICE",
         claim_url,
         [status, "One-time code: 10 min", "CENTER: refresh code"],
+        clean=True,
     )
 
 
@@ -202,9 +203,9 @@ def poll_display_message(display, token, last_updated_at):
     black_bitmap = message.get("bitmap_black")
     red_bitmap = message.get("bitmap_red")
     if black_bitmap and red_bitmap:
-        display.show_bitmap(black_bitmap, red_bitmap)
+        display.show_bitmap(black_bitmap, red_bitmap, clean=True)
     else:
-        display.show_text("Worker message", [str(text)[:35], "Message received"])
+        display.show_text("Worker message", [str(text)[:35], "Message received"], clean=True)
     try:
         https_json("POST", "/api/device/message/ack", {"updated_at": updated_at}, token=token)
     except Exception as exc:
@@ -250,14 +251,16 @@ def main():
                 "Device status",
                 ["Wi-Fi connected", "RSSI: {} dBm".format(wlan.status("rssi")), "Open pbl.s-t.work"],
                 footer="UP/DOWN/LEFT: Menu",
+                clean=True,
             )
         else:
-            display.show_text("Device status", ["Wi-Fi disconnected"], footer="UP/DOWN/LEFT: Menu")
+            display.show_text("Device status", ["Wi-Fi disconnected"], footer="UP/DOWN/LEFT: Menu", clean=True)
 
     def show_home():
         display.show_text(
             "DEVICE CONNECTED",
             ["Open pbl.s-t.work", "CENTER: get message", "UP/DOWN: open menu"],
+            clean=True,
         )
 
     def on_refresh_mode(value):
@@ -338,7 +341,7 @@ def main():
                     menu.handle_keys(normalized)
                 else:
                     if any(k in ("UP", "DOWN", "LEFT") for k in normalized):
-                        menu.show()
+                        menu.show(clean=True)
                     elif "CENTER" in normalized:
                         fetch_message()
 
@@ -351,7 +354,7 @@ def main():
                     pair_state = https_json("GET", "/api/device/pair/status", token=state["token"])
                     if pair_state.get("paired") and not state["paired"]:
                         state["paired"] = True
-                        menu.show()
+                        menu.show(clean=True)
                     elif not pair_state.get("paired") and time.ticks_diff(now, last_pair_refresh) > 540000:
                         state["claim_url"] = refresh_pairing(state["token"])
                         last_pair_refresh = now

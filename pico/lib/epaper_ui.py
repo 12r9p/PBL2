@@ -274,6 +274,17 @@ class Display:
         self.wait_idle()
         self.epd.set_frame_rate(fr_code)
 
+    def set_fresh_pulses(self, white_frames=None, black_frames=None,
+                         finish_black=None, keep_white=None):
+        """Apply calibrated pulse timings directly to the active fresh LUT."""
+        self.wait_idle()
+        self.epd.set_fresh_pulses(
+            white_frames=white_frames,
+            black_frames=black_frames,
+            finish_black=finish_black,
+            keep_white=keep_white,
+        )
+
     def set_border(self, mode):
         """Change bezel border color ('hiz', 'white', 'black', 'red')."""
         self.wait_idle()
@@ -387,15 +398,27 @@ class Display:
         self._partial_count += 1
         self._last_activity_ms = time.ticks_ms()
 
-    def force_clean(self):
-        """Force a full clean refresh and re-render the current landscape canvas."""
+    def fast_clear(self):
+        """Run a ~3.8s B/W equalize + deep white wipe (ideal before big screen switches)."""
+        self.wait_idle()
+        self._pending_dirty = None
+        self._render_dirty = False
+        self.epd.fast_white_wipe()
+        self._partial_count = 0
+        self._last_activity_ms = time.ticks_ms()
+
+    def force_clean(self, fast=True):
+        """Force a clean refresh (~3.8s fast wipe or 20s full OTP clear) and redraw canvas."""
         self.wait_idle()
         self._pending_dirty = None
         self._render_dirty = False
         has_red = _buffer_has_ink(self.red_buf)
         full_rect = (0, 0, self.width, self.height)
         if self.mode == MODE_FAST and self.white_start and not has_red:
-            self.epd.Clear(0xFF, 0xFF)
+            if fast and self.epd._has_full_frame and not self.epd.red_plane_visible:
+                self.epd.fast_white_wipe()
+            else:
+                self.epd.Clear(0xFF, 0xFF)
             self._sync_black(full_rect)
             self.epd.display_partial(0, 0, self.epd.width, self.epd.height)
             self._partial_count = 0
@@ -488,8 +511,10 @@ class Display:
     # High-level screen helpers (used directly from main.py)
     # -----------------------------------------------------------------------
 
-    def show_text(self, title, lines=(), footer=None, accent_red=False, force_full=False):
-        """Render a clean titled text screen."""
+    def show_text(self, title, lines=(), footer=None, accent_red=False, force_full=False, clean=False):
+        """Render a clean titled text screen (pass clean=True for a ~3.8s pre-wipe)."""
+        if clean and self.mode == MODE_FAST and not accent_red and not force_full:
+            self.fast_clear()
         self.clear_canvas()
         use_red_title = accent_red or (self.mode == MODE_QUALITY)
         title_plane = self.red if use_red_title else self.canvas
@@ -506,10 +531,12 @@ class Display:
 
         self.flush(force_full=force_full)
 
-    def show_qr(self, title, payload, lines=(), accent_red=False, force_full=False):
-        """Render a landscape QR screen with title and helper text on the left."""
+    def show_qr(self, title, payload, lines=(), accent_red=False, force_full=False, clean=False):
+        """Render a landscape QR screen (pass clean=True for a ~3.8s pre-wipe)."""
         from uQR import ERROR_CORRECT_M, QRCode
 
+        if clean and self.mode == MODE_FAST and not accent_red and not force_full:
+            self.fast_clear()
         self.clear_canvas()
         use_red_title = accent_red or (self.mode == MODE_QUALITY)
         title_plane = self.red if use_red_title else self.canvas
@@ -532,7 +559,7 @@ class Display:
 
         self.flush(force_full=force_full)
 
-    def show_bitmap(self, black_data, red_data=None, force_full=False):
+    def show_bitmap(self, black_data, red_data=None, force_full=False, clean=False):
         """Render pre-rendered landscape bitmaps (raw bytes or base64 strings)."""
         if isinstance(black_data, str):
             black_bytes = binascii.a2b_base64(black_data)
@@ -541,10 +568,9 @@ class Display:
         expected = self.width * self.height // 8
         if len(black_bytes) != expected:
             raise ValueError("Invalid black bitmap size")
-        self.black_buf[:] = black_bytes
 
         if red_data is None:
-            self.red.fill(COLOR_WHITE)
+            red_bytes = None
         else:
             if isinstance(red_data, str):
                 red_bytes = binascii.a2b_base64(red_data)
@@ -552,6 +578,14 @@ class Display:
                 red_bytes = red_data
             if len(red_bytes) != expected:
                 raise ValueError("Invalid red bitmap size")
+
+        if clean and self.mode == MODE_FAST and not force_full and (red_bytes is None or not _buffer_has_ink(red_bytes)):
+            self.fast_clear()
+
+        self.black_buf[:] = black_bytes
+        if red_bytes is None:
+            self.red.fill(COLOR_WHITE)
+        else:
             self.red_buf[:] = red_bytes
 
         self.flush(force_full=force_full)
@@ -850,6 +884,7 @@ class Menu:
         self.popup_open = False
         self.popup_cursor = 0
         self.visible = False
+        self._shown_epoch = -1
 
     def total_pages(self):
         return max(1, (len(self.items) + self.PAGE_SIZE - 1) // self.PAGE_SIZE)
@@ -1019,11 +1054,14 @@ class Menu:
 
     # -- Public control API --
 
-    def show(self, force_full=False):
+    def show(self, force_full=False, clean=False):
         """Render the menu onto the display and mark it visible."""
+        if clean and self.display.mode == MODE_FAST and not force_full:
+            self.display.fast_clear()
         self.visible = True
         self._render_canvas()
         self.display.flush(force_full=force_full)
+        self._shown_epoch = self.display._content_epoch
 
     def hide(self):
         """Mark the menu hidden (e.g. when navigating to another screen)."""
@@ -1155,7 +1193,10 @@ class Menu:
                 mode_before = self.display.mode
                 theme_before = self.display.theme
                 callback()
-                if self.display._content_epoch != epoch_before or not self.visible:
+                if not self.visible or (
+                    self.display._content_epoch != epoch_before
+                    and self._shown_epoch != self.display._content_epoch
+                ):
                     # Callback navigated to another screen; do not overwrite it.
                     self.visible = False
                     self.popup_open = False

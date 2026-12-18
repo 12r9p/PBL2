@@ -453,6 +453,10 @@ class EPD_2in66_B:
 
         self._partial_frames = partial_frames
         self._partial_repeats = partial_repeats
+        self._fresh_white_ovr = None
+        self._fresh_black_ovr = None
+        self._fresh_finish_ovr = None
+        self._fresh_keep_w_ovr = None
         self._rebuild_all_luts()
 
         self.spi = SPI(1)
@@ -504,6 +508,10 @@ class EPD_2in66_B:
         self.lut_fresh = build_partial_lut(
             swap_polarity=self.partial_swap_polarity,
             profile=self.fresh_profile,
+            white_frames=self._fresh_white_ovr,
+            black_frames=self._fresh_black_ovr,
+            finish_black=self._fresh_finish_ovr,
+            keep_white=self._fresh_keep_w_ovr,
             frame_rate_code=fr_ovr,
             vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
         )
@@ -534,6 +542,23 @@ class EPD_2in66_B:
         self._p2_w, self._p2_b = preset[3], preset[4]
         self._polish_fr = preset[5]
         self.frame_rate_override = None
+        self._fresh_white_ovr = None
+        self._fresh_black_ovr = None
+        self._fresh_finish_ovr = None
+        self._fresh_keep_w_ovr = None
+        self._rebuild_all_luts()
+
+    def set_fresh_pulses(self, white_frames=None, black_frames=None,
+                         finish_black=None, keep_white=None):
+        """Apply calibrated pulse lengths directly to the active fresh LUT."""
+        if white_frames is not None:
+            self._fresh_white_ovr = int(white_frames)
+        if black_frames is not None:
+            self._fresh_black_ovr = int(black_frames)
+        if finish_black is not None:
+            self._fresh_finish_ovr = int(finish_black)
+        if keep_white is not None:
+            self._fresh_keep_w_ovr = int(keep_white)
         self._rebuild_all_luts()
 
     def set_voltages(self, vsh1=None, vsl=None, vcom=None, vgh=None):
@@ -1142,6 +1167,104 @@ class EPD_2in66_B:
         self._polish_stage = 0
         for i in range(len(self._unpolished_mask)):
             self._unpolished_mask[i] = 0
+
+    def fast_white_wipe(self):
+        """Short ~3.8s B/W full-screen equalize + deep white reset (zero baked black).
+
+        Replaces the 20s 3-color OTP Clear during big B/W screen transitions:
+          1) Uniform black flash (~0.6s) equalizes pixel charge history
+          2) Deep shake + white erase (~1.4s) clears all black/red to white
+          3) Relaxed second white settle (~0.9s) + final white scrub (~0.4s)
+        Falls back to full 20s Clear(0xff, 0xff) only if red ink is on screen.
+        """
+        if self._pending_partial is not None:
+            self.finish_partial(wait=True)
+        if not self._has_full_frame or self.red_plane_visible:
+            self.Clear(0xFF, 0xFF)
+            return
+
+        frame_bytes = self.height * (self.width // 8)
+        all_black = bytes([0x00]) * frame_bytes
+        all_white = bytes([0xFF]) * frame_bytes
+
+        # Ensure partial controller is active & warm
+        prev_lut = self._loaded_lut
+        eq_lut = build_polish_lut(
+            swap_polarity=self.partial_swap_polarity,
+            white_frames=0,
+            black_frames=28,
+            frame_rate_code=0x4,  # ~55Hz -> ~550ms uniform black equalize
+            vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
+        )
+        deep_lut = build_partial_lut(
+            swap_polarity=self.partial_swap_polarity,
+            profile="deep",
+            vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
+        )
+        settle_lut = build_polish_lut(
+            swap_polarity=self.partial_swap_polarity,
+            white_frames=46,
+            black_frames=0,
+            frame_rate_code=0x4,  # ~55Hz -> ~870ms relaxed white settle
+            vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
+        )
+        scrub_lut = build_polish_lut(
+            swap_polarity=self.partial_swap_polarity,
+            white_frames=26,
+            black_frames=0,
+            frame_rate_code=0x5,  # ~82Hz -> ~340ms final white lock
+            vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
+        )
+
+        if not self.partial_mode or not (self.keep_analog_in_partial and self._analog_warm):
+            self._prepare_partial_controller(lut=eq_lut)
+            self.partial_mode = True
+        else:
+            self.set_lut(eq_lut)
+            self._loaded_lut = eq_lut
+
+        # Stage 1: Uniform black flash (0x26=0xFF, 0x24=0x00 -> every pixel hits LUT2 +15V)
+        self._write_plane(0x26, all_white, 0, 0, self.width, self.height, invert=False)
+        self._write_plane(0x24, all_black, 0, 0, self.width, self.height, invert=False)
+        self.TurnOnDisplay(_UPDATE_PARTIAL_KEEP_ANALOG)
+
+        # Stage 2: Deep white erase with high-freq shake (0x26=0x00, 0x24=0xFF -> LUT1 -15V)
+        self.set_lut(deep_lut)
+        self._write_plane(0x26, all_black, 0, 0, self.width, self.height, invert=False)
+        self._write_plane(0x24, all_white, 0, 0, self.width, self.height, invert=False)
+        self.TurnOnDisplay(_UPDATE_PARTIAL_KEEP_ANALOG)
+
+        # Stage 3: Short relaxation + strong white settle
+        utime.sleep_ms(120)
+        self.set_lut(settle_lut)
+        self._write_plane(0x26, all_black, 0, 0, self.width, self.height, invert=False)
+        self._write_plane(0x24, all_white, 0, 0, self.width, self.height, invert=False)
+        self.TurnOnDisplay(_UPDATE_PARTIAL_KEEP_ANALOG)
+
+        # Stage 4: Final white lock
+        utime.sleep_ms(80)
+        self.set_lut(scrub_lut)
+        self._write_plane(0x26, all_black, 0, 0, self.width, self.height, invert=False)
+        self._write_plane(0x24, all_white, 0, 0, self.width, self.height, invert=False)
+        self.TurnOnDisplay(_UPDATE_PARTIAL_KEEP_ANALOG if self.keep_analog_in_partial else _UPDATE_PARTIAL_MODE2)
+        self._analog_warm = bool(self.keep_analog_in_partial)
+        self._loaded_lut = None
+
+        # Sync both RAM planes & driver state cleanly to pure white (zero baked black!)
+        self._write_plane(0x26, all_white, 0, 0, self.width, self.height, invert=False)
+        self._write_plane(0x24, all_white, 0, 0, self.width, self.height, invert=False)
+        for i in range(frame_bytes):
+            self.buffer_black[i] = 0xFF
+            self.buffer_red[i] = 0xFF
+            self._displayed_black[i] = 0xFF
+            self._full_baked_black[i] = 0x00
+            self._unpolished_mask[i] = 0x00
+        self._unpolished_rect = None
+        self._last_partial_rect = None
+        self._polish_stage = 0
+        self.partial_update_count = 0
+        self.last_partial_kind = "WIPE"
+        _ = prev_lut
 
     def Clear(self, colorblack, colorred):
         if self._pending_partial is not None:
