@@ -46,6 +46,12 @@ try:
 except ImportError:
     rp2 = None
 try:
+    import sys
+    import uselect
+except ImportError:
+    sys = None
+    uselect = None
+try:
     import ubinascii as binascii
 except ImportError:
     import binascii
@@ -525,6 +531,7 @@ class ButtonInput:
         self,
         pins=None,
         enable_bootsel=True,
+        enable_serial=True,
         use_irq=True,
         debounce_ms=160,
         led_pin="LED",
@@ -548,6 +555,23 @@ class ButtonInput:
         self._last_irq_ms = [time.ticks_ms() for _ in self._names]
         self._soft_queue = []
         self.irq_enabled = False
+        self.serial_enabled = False
+        self._serial_poll = None
+        self._esc_state = 0
+        self._last_was_cr = False
+
+        if enable_serial and uselect is not None and sys is not None and hasattr(sys, "stdin"):
+            try:
+                poller = uselect.poll()
+                poller.register(sys.stdin, uselect.POLLIN)
+                # Drain any leftover newline from REPL launch before capturing keys
+                while poller.poll(0):
+                    sys.stdin.read(1)
+                self._serial_poll = poller
+                self.serial_enabled = True
+            except Exception:
+                self._serial_poll = None
+                self.serial_enabled = False
 
         if use_irq and hasattr(machine.Pin, "IRQ_FALLING"):
             all_attached = True
@@ -605,6 +629,49 @@ class ButtonInput:
                     events.append(name)
             self._prev_state[name] = val
 
+    def _poll_serial_keys(self, events):
+        if not self.serial_enabled:
+            return
+        # Drain up to 32 bytes non-blockingly so rapid arrow/WASD presses coalesce cleanly.
+        for _ in range(32):
+            if not self._serial_poll.poll(0):
+                break
+            ch = sys.stdin.read(1)
+            if not ch:
+                break
+            if self._esc_state == 1:
+                if ch == "[":
+                    self._esc_state = 2
+                    continue
+                self._esc_state = 0
+            elif self._esc_state == 2:
+                self._esc_state = 0
+                mapped = {"A": "UP", "B": "DOWN", "D": "LEFT", "C": "RIGHT"}.get(ch)
+                if mapped:
+                    self._toggle_led()
+                    events.append(mapped)
+                continue
+
+            if ch == "\x1b":
+                self._esc_state = 1
+                continue
+            if ch == "\n" and self._last_was_cr:
+                self._last_was_cr = False
+                continue
+            self._last_was_cr = (ch == "\r")
+
+            mapped = {
+                "w": "UP", "W": "UP", "k": "UP", "K": "UP",
+                "s": "DOWN", "S": "DOWN", "j": "DOWN", "J": "DOWN",
+                "a": "LEFT", "A": "LEFT", "h": "LEFT", "H": "LEFT", "\x7f": "LEFT",
+                "d": "RIGHT", "D": "RIGHT", "l": "RIGHT", "L": "RIGHT",
+                "\r": "CENTER", "\n": "CENTER", " ": "CENTER", "z": "CENTER", "Z": "CENTER",
+                "b": "BOOTSEL", "B": "BOOTSEL",
+            }.get(ch)
+            if mapped:
+                self._toggle_led()
+                events.append(mapped)
+
     def poll(self):
         """Return all queued button press events (non-blocking list of names)."""
         events = []
@@ -622,6 +689,7 @@ class ButtonInput:
             self._poll_gpio_edges(events)
 
         self._check_bootsel(events)
+        self._poll_serial_keys(events)
         return events
 
     def read(self):
