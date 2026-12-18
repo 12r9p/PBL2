@@ -251,17 +251,29 @@ def save_settings(data, path="settings.json"):
 # ---------------------------------------------------------------------------
 
 def _has_native_24():
-    return jp_font is not None and hasattr(jp_font, "DATA24") and hasattr(jp_font, "ASCII24")
+    return (
+        jp_font is not None
+        and hasattr(jp_font, "DATA24")
+        and hasattr(jp_font, "ASCII24")
+        and hasattr(jp_font, "ASCII24_ADV")
+    )
+
+
+def _ascii24_advance(code):
+    if 0x20 <= code <= 0x7E:
+        return jp_font.ASCII24_ADV[code - 0x20]
+    return 8
 
 
 def text_width(text, scale=1):
-    """Return pixel width of a mixed ASCII / Japanese string (uses native 24px metrics for scale=2)."""
+    """Return pixel width of a mixed ASCII / Japanese string (proportional 24px for scale=2)."""
     s = max(1, int(scale))
     native24 = (s == 2) and _has_native_24()
     w = 0
     for ch in str(text):
-        if ord(ch) < 0x80:
-            w += jp_font.ASCII24_W if native24 else (8 * s)
+        code = ord(ch)
+        if code < 0x80:
+            w += _ascii24_advance(code) if native24 else (8 * s)
         elif jp_font is not None:
             w += jp_font.FONT24_W if native24 else (jp_font.FONT_W * s)
         else:
@@ -277,8 +289,9 @@ def clip_text(text, max_px, scale=1):
     w = 0
     out = []
     for ch in s:
-        if ord(ch) < 0x80:
-            cw = jp_font.ASCII24_W if native24 else (8 * sc)
+        code = ord(ch)
+        if code < 0x80:
+            cw = _ascii24_advance(code) if native24 else (8 * sc)
         elif jp_font is not None:
             cw = jp_font.FONT24_W if native24 else (jp_font.FONT_W * sc)
         else:
@@ -303,8 +316,9 @@ def wrap_text(text, max_px, max_lines=3, scale=1):
         cur = []
         w = 0
         for ch in para:
-            if ord(ch) < 0x80:
-                cw = jp_font.ASCII24_W if native24 else (8 * sc)
+            code = ord(ch)
+            if code < 0x80:
+                cw = _ascii24_advance(code) if native24 else (8 * sc)
             elif jp_font is not None:
                 cw = jp_font.FONT24_W if native24 else (jp_font.FONT_W * sc)
             else:
@@ -341,12 +355,12 @@ def _draw_ascii_scaled(fb, text, x, y, color, scale):
 
 
 def _draw_native_24(fb, s, x, y, color):
-    """Draw high-resolution native 24x24 Japanese + 12x24 ASCII Hiragino bitmap glyphs."""
+    """Draw high-resolution native 24x24 Japanese + proportional 24px ASCII glyphs."""
     cx = x
     data24 = jp_font.DATA24
     ascii24 = jp_font.ASCII24
+    adv_tbl = jp_font.ASCII24_ADV
     get_off24 = jp_font.get_glyph24_offset
-    aw = jp_font.ASCII24_W
     ab = jp_font.ASCII24_BYTES
     fw = jp_font.FONT24_W
     fh = jp_font.FONT24_H
@@ -354,18 +368,20 @@ def _draw_native_24(fb, s, x, y, color):
     for ch in s:
         code = ord(ch)
         if 0x20 <= code <= 0x7E:
-            off = (code - 0x20) * ab
+            idx = code - 0x20
+            off = idx * ab
+            adv = adv_tbl[idx]
             for row in range(fh):
-                bits = (ascii24[off] << 8) | ascii24[off + 1]
-                off += 2
+                bits = (ascii24[off] << 16) | (ascii24[off + 1] << 8) | ascii24[off + 2]
+                off += 3
                 if bits:
                     ry = y + row
-                    for col in range(aw):
-                        if bits & (0x8000 >> col):
+                    for col in range(adv):
+                        if bits & (0x800000 >> col):
                             fb.pixel(cx + col, ry, color)
-            cx += aw
+            cx += adv
         elif code < 0x80:
-            cx += aw
+            cx += 8
         else:
             off = get_off24(ch)
             if off >= 0:
@@ -379,16 +395,18 @@ def _draw_native_24(fb, s, x, y, color):
                                 fb.pixel(cx + col, ry, color)
                 cx += fw
             else:
-                off = (ord("?") - 0x20) * ab
+                idx = ord("?") - 0x20
+                off = idx * ab
+                adv = adv_tbl[idx]
                 for row in range(fh):
-                    bits = (ascii24[off] << 8) | ascii24[off + 1]
-                    off += 2
+                    bits = (ascii24[off] << 16) | (ascii24[off + 1] << 8) | ascii24[off + 2]
+                    off += 3
                     if bits:
                         ry = y + row
-                        for col in range(aw):
-                            if bits & (0x8000 >> col):
+                        for col in range(adv):
+                            if bits & (0x800000 >> col):
                                 fb.pixel(cx + col, ry, color)
-                cx += aw
+                cx += adv
 
 
 def draw_text(fb, text, x, y, color=COLOR_BLACK, scale=1):
@@ -929,7 +947,9 @@ class Display:
         """Render the 教員the room layout (2x large location, clean message, no instructions)."""
         self.clear_canvas()
         fb = self.canvas
-        title_plane = self.red if (self.mode == MODE_QUALITY or force_full) else fb
+        # Keep red plane blank in FAST mode even on 20s full clean so opening Menu
+        # right after the 1-min clean never triggers a 20s red-erasing Clear!
+        title_plane = self.red if self.mode == MODE_QUALITY else fb
         draw_text(title_plane, "教員the room", 8, 4, COLOR_BLACK)
         if updated_at and len(str(updated_at)) >= 16 and "T" in str(updated_at):
             right_tag = str(updated_at)[11:16]
