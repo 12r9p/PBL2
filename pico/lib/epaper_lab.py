@@ -97,22 +97,56 @@ def _partial_band(display, lx, lw, lut):
 
 
 def _begin_calib_screen(display):
-    """Prepare a spotless white fast-partial canvas before a multi-band calibration."""
+    """Blast away previous screen cleanly to spotless white (~1.6s deep partial wipe)."""
     display.wait_idle()
     display._content_epoch += 1
-    display.clear_canvas()
-    # Wipe screen cleanly to white with 1 fast partial pass
-    display.flush(force_full=False, _internal=True)
-    # Give white a quick scrub if polish is pending
-    if display.epd.needs_polish():
-        display.epd.polish(pass_num=1)
-    # Clear unpolished mask so calibration controls its own waveforms
     epd = display.epd
-    if epd._unpolished_rect is not None:
-        ux0, uy0, ux1, uy1 = epd._unpolished_rect
-        epd._clear_unpolished_rect(ux0, uy0, ux1, uy1)
+    prev_adapt = epd.adaptive_partial
+    prev_lut = epd.lut
+    try:
+        # 1. Strong deep-erase partial pass to completely remove prior menu ghosting
+        deep_lut = build_partial_lut(
+            profile="deep",
+            vsh1=epd.vsh1,
+            vsl=epd.vsl,
+            vcom=epd.vcom,
+        )
+        display.clear_canvas()
+        display._sync_black((0, 0, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT))
+        epd.adaptive_partial = False
+        epd.lut = deep_lut
+        epd._loaded_lut = None
+        epd.display_partial(0, 0, epd.width, epd.height)
+
+        # 2. Second pure-white relaxation + scrub pass across the whole panel
+        time.sleep_ms(120)
+        scrub_lut = build_polish_lut(
+            white_frames=20,
+            black_frames=0,
+            frame_rate_code=0x5,
+            vsh1=epd.vsh1,
+            vsl=epd.vsl,
+            vcom=epd.vcom,
+        )
+        # Mark entire screen dirty for pure-white scrub via LUT1 (-15V)
+        for i in range(len(epd._unpolished_mask)):
+            epd._unpolished_mask[i] = 0xFF
+        epd._unpolished_rect = (0, 0, epd.width, epd.height)
+        prev_pol = epd.lut_polish
+        epd.lut_polish = scrub_lut
+        epd._loaded_lut = None
+        epd.polish(pass_num=1)
+        epd.lut_polish = prev_pol
+
+        # Reset unpolished state cleanly before calibration bands begin
+        for i in range(len(epd._unpolished_mask)):
+            epd._unpolished_mask[i] = 0
         epd._unpolished_rect = None
         epd._polish_stage = 0
+    finally:
+        epd.adaptive_partial = prev_adapt
+        epd.lut = prev_lut
+        epd._loaded_lut = None
 
 
 def run_white_calibration(display):

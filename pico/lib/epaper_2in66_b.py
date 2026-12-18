@@ -83,7 +83,7 @@ PARTIAL_PROFILES = {
     "fast":   (4, 2,  8, 34, 20, 6, 2, 4, 0x6, 0x4),  # strong erase for baked pixels (~0.85s)
     "turbo":  (4, 1,  6, 28, 18, 6, 2, 3, 0x6, 0x4),  # balanced sub-second (~0.68s)
     "fresh":  (3, 1,  3, 26, 22, 7, 2, 4, 0x7, 0x5),  # balanced partial (~0.40s, zero red + pairs with polish)
-    "snap":   (0, 0,  0, 21, 19, 5, 2, 3, 0x7, 0x6),  # ultra-fast ~0.27s active UI (pairs with 2-stage polish!)
+    "snap":   (2, 1,  4, 21, 17, 5, 2, 3, 0x7, 0x6),  # fast ~0.33s active UI (shake+reset prevent red tint!)
     "hyper":  (3, 1,  4, 24, 15, 5, 2, 3, 0x7, 0x5),  # ~0.38s light partial
     "ultra":  (2, 1,  2, 20, 14, 4, 2, 2, 0x7, 0x6),  # ~0.30s extreme-speed UI
     "deep":   (6, 2, 14, 56, 24, 8, 3, 5, 0x6, 0x4),  # strongest erase (~1.5s)
@@ -91,10 +91,11 @@ PARTIAL_PROFILES = {
 }
 
 # Paired speed presets: (fresh_profile, p1_white, p1_black, p2_white, p2_black, polish_fr)
+# Note: Pass 2 is pure white-scrub (p2_black=0) so black pixels never drift reddish!
 SPEED_PRESETS = {
-    "turbo260": ("snap",  14, 7, 14, 3, 0x6),  # ~270ms nav + 2x ~160ms polish (total black ~340ms, zero red)
-    "balanced": ("fresh", 16, 5, 14, 2, 0x5),  # ~400ms nav + 2x ~210ms polish (B1 depth, zero red)
-    "crisp":    ("turbo", 14, 4, 12, 0, 0x5),  # ~650ms nav + white-focused polish
+    "turbo260": ("snap",  14, 5, 14, 0, 0x6),  # ~330ms nav + P1(w+b) + P2(white-only), zero red
+    "balanced": ("fresh", 16, 5, 14, 0, 0x5),  # ~400ms nav + P1(w+b) + P2(white-only), B1 depth
+    "crisp":    ("turbo", 14, 4, 14, 0, 0x5),  # ~650ms nav + white-focused polish
 }
 
 
