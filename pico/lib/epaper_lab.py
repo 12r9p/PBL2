@@ -1,16 +1,25 @@
-"""On-device interactive e-Paper Calibration, Live Tuning & Beginner Easy-Fix Lab.
+"""Unified Hierarchical Product UI & Calibration Lab for Pico e-Paper Cloud.
 
-Provides both:
-  - Beginner-friendly symptom-based Easy Fix controls (Darker black, Whiter white,
-    Fix black ghosting, Fix white ghosting/blur, More refresh, Fix red tint)
-  - Full expert controls & 4-band hardware calibrations (Source V, VCOM, White,
-    Black, Polish 0/1/2) with live interactive selection & one-click Reset Default.
+Implements the complete 3-level product UI tree:
+  Level 0: Resting Home / Cloud Message Board
+  Level 1: MENU (Back to Board, Get Message, Device Status, Settings >)
+  Level 2: < SETTINGS (Display & Easy >, Hardware & Net >, Expert & Calib >, System & Power >)
+  Level 3:
+    - < SET > DISPLAY : Beginner Easy Fix, Theme, 180-deg Rotation
+    - < SET > HW/NET  : Status LED, Alert Border, Poll cycle, Auto sleep, Keep Warm, Border 3C, Save
+    - < SET > EXPERT  : Speed, Auto Polish 0..5x, VCOM, Source V, FR, 5 Calibrations, Bench, Stress
+    - < SET > SYSTEM  : System Info, Fast Clean, Full Clear, Reset Default, Re-pair QR, Reboot, Exit
 """
 
+import machine
 try:
     import utime as time
 except ImportError:
     import time
+try:
+    import gc
+except ImportError:
+    gc = None
 
 from epaper_2in66_b import PARTIAL_PROFILES, SPEED_PRESETS, build_partial_lut
 from epaper_ui import (
@@ -25,9 +34,16 @@ from epaper_ui import (
     MODE_FAST,
     MODE_QUALITY,
     Menu,
+    MenuNavigator,
+    SubmenuItem,
     THEME_DARK,
     THEME_LIGHT,
+    ToggleItem,
+    load_settings,
+    save_settings,
 )
+
+SETTINGS_PATH = "settings.json"
 
 VCOM_MAP = {
     "-0.90V(24)": 0x24,
@@ -65,7 +81,83 @@ SPEED_MAP = {
     "Crisp .84s": "crisp",
 }
 
+POLL_MAP = {
+    "5s":  5,
+    "15s": 15,
+    "30s": 30,
+    "60s": 60,
+    "5m":  300,
+}
+
+AUTO_SLEEP_MAP = {
+    "OFF": 0,
+    "1m":  60,
+    "5m":  300,
+    "15m": 900,
+}
+
+ROTATION_MAP = {
+    "0 deg":   0,
+    "180 deg": 180,
+}
+
 POLISH_STEPS = (0, 1, 2, 3, 4, 5)
+
+DEFAULT_APP_CONFIG = {
+    "led": True,
+    "alert_border": True,
+    "poll_s": 5,
+    "auto_sleep_s": 0,
+    "keep_warm": True,
+    "rotation": 0,
+    "theme": THEME_LIGHT,
+    "mode": MODE_FAST,
+    "speed_preset": "turbo260",
+    "polish_passes": 5,
+    "vcom": 0x24,
+    "vsh1": 0x41,
+    "vsl": 0x32,
+    "fr_code": None,
+    "easy_dark": 0,
+    "easy_white": 0,
+    "easy_blk_ghost": 0,
+    "easy_wht_ghost": 0,
+    "easy_refresh": 0,
+    "easy_red": 0,
+}
+
+
+def load_app_config(path=SETTINGS_PATH):
+    """Load persisted product settings merged onto DEFAULT_APP_CONFIG."""
+    cfg = dict(DEFAULT_APP_CONFIG)
+    saved = load_settings(path)
+    if saved:
+        for k in DEFAULT_APP_CONFIG:
+            if k in saved:
+                cfg[k] = saved[k]
+    return cfg
+
+
+def save_app_config(cfg, path=SETTINGS_PATH):
+    """Save current product settings dict to flash."""
+    out = {}
+    for k, default in DEFAULT_APP_CONFIG.items():
+        out[k] = cfg.get(k, default)
+    return save_settings(out, path)
+
+
+def _key_for_value(mapping, target, fallback):
+    for k, v in mapping.items():
+        if v == target:
+            return k
+    return fallback
+
+
+def _phys_rect(display, lx, ly, lw, lh):
+    """Convert landscape rect (lx, ly, lw, lh) to physical portrait rect respecting rotation."""
+    if display.rotation == 180:
+        return (ly, LANDSCAPE_WIDTH - (lx + lw), lh, lw)
+    return (LANDSCAPE_HEIGHT - (ly + lh), lx, lh, lw)
 
 
 def _fmt_sec(ms):
@@ -114,8 +206,9 @@ def _partial_band(display, lx, lw, lut):
     display._sync_black(rect)
     epd.lut = lut
     epd._loaded_lut = None
+    px, py, pw, ph = _phys_rect(display, lx, 0, lw, LANDSCAPE_HEIGHT)
     t0 = time.ticks_ms()
-    epd.display_partial(0, lx, LANDSCAPE_HEIGHT, lw)
+    epd.display_partial(px, py, pw, ph)
     return time.ticks_diff(time.ticks_ms(), t0)
 
 
@@ -148,8 +241,8 @@ def _draw_picker_bar(display, labels, selected, band_w=74, margin=0):
         fb.text(tag, tx, bar_y + 6, COLOR_BLACK)
     rect = (0, bar_y, LANDSCAPE_WIDTH, bar_h)
     display._sync_black(rect)
-    epd = display.epd
-    epd.display_partial(0, 0, bar_h, LANDSCAPE_WIDTH)
+    px, py, pw, ph = _phys_rect(display, 0, bar_y, LANDSCAPE_WIDTH, bar_h)
+    display.epd.display_partial(px, py, pw, ph)
 
 
 def _pick_calibration_choice(display, inputs, labels, initial_idx=1, band_w=74, margin=0, title="Calib"):
@@ -303,7 +396,8 @@ def run_white_calibration(display, inputs=None):
         display._sync_black((0, 96, LANDSCAPE_WIDTH, 34))
         epd.lut = epd.lut_fresh
         epd._loaded_lut = None
-        epd.display_partial(LANDSCAPE_HEIGHT - 130, 0, 34, LANDSCAPE_WIDTH)
+        px, py, pw, ph = _phys_rect(display, 0, 96, LANDSCAPE_WIDTH, 34)
+        epd.display_partial(px, py, pw, ph)
     finally:
         epd.adaptive_partial = prev_adapt
         epd.lut = prev_lut
@@ -365,7 +459,8 @@ def run_black_calibration(display, inputs=None):
         display._sync_black((0, 115, LANDSCAPE_WIDTH, 16))
         epd.lut = epd.lut_fresh
         epd._loaded_lut = None
-        epd.display_partial(LANDSCAPE_HEIGHT - 131, 0, 16, LANDSCAPE_WIDTH)
+        px, py, pw, ph = _phys_rect(display, 0, 115, LANDSCAPE_WIDTH, 16)
+        epd.display_partial(px, py, pw, ph)
     finally:
         epd.adaptive_partial = prev_adapt
         epd.lut = prev_lut
@@ -493,8 +588,9 @@ def run_polish_comparison(display, inputs=None, polish_item=None):
             fb.text("BLK", x0 + 53, 82, COLOR_WHITE)
 
             display._sync_black((x0, 0, col_w, LANDSCAPE_HEIGHT))
+            px, py, pw, ph = _phys_rect(display, x0, 0, col_w, LANDSCAPE_HEIGHT)
             t0 = time.ticks_ms()
-            epd.display_partial(0, x0, LANDSCAPE_HEIGHT, col_w)
+            epd.display_partial(px, py, pw, ph)
             t_main = time.ticks_diff(time.ticks_ms(), t0)
 
             t_pol = 0
@@ -518,7 +614,8 @@ def run_polish_comparison(display, inputs=None, polish_item=None):
             fb.text("{}ms".format(t_main), x0 + 14, 106, COLOR_BLACK)
             fb.text("+{}ms".format(t_pol), x0 + 14, 118, COLOR_BLACK)
             display._sync_black((x0, 102, col_w, 28))
-            epd.display_partial(LANDSCAPE_HEIGHT - 130, x0, 28, col_w)
+            px, py, pw, ph = _phys_rect(display, x0, 102, col_w, 28)
+            epd.display_partial(px, py, pw, ph)
             if epd._unpolished_rect is not None:
                 ux0, uy0, ux1, uy1 = epd._unpolished_rect
                 epd._clear_unpolished_rect(ux0, uy0, ux1, uy1)
@@ -622,54 +719,180 @@ def run_speed_benchmark(display):
     display.show_text("SPEED BENCHMARK", lines, footer="LEFT/CTR: Clean back to menu")
 
 
-def create_lab_menu(display, inputs=None, on_exit=None):
-    """Build the full Easy-Fix + Expert Config + Calibration Lab Menu."""
-    menu_ref = [None]
+def show_system_info_screen(display, cfg, extra_lines=None, boot_ms=0):
+    """Display system diagnostics: Wi-Fi/extra info, uptime, free RAM, timing & voltages."""
+    up_s = max(0, time.ticks_diff(time.ticks_ms(), boot_ms) // 1000)
+    up_h = up_s // 3600
+    up_m = (up_s % 3600) // 60
+    up_sec = up_s % 60
+    mem_str = "N/A"
+    if gc is not None and hasattr(gc, "mem_free"):
+        try:
+            gc.collect()
+            mem_str = "{} KB".format(gc.mem_free() // 1024)
+        except Exception:
+            pass
+    act_ms, pol_n, pol_ms = display.estimate_timing_ms()
+    lines = []
+    if extra_lines:
+        lines.extend(list(extra_lines)[:2])
+    lines.append("Up:{:02d}:{:02d}:{:02d}  RAM:{}".format(up_h, up_m, up_sec, mem_str))
+    lines.append("Poll:{}s Sleep:{}s Rot:{}".format(
+        cfg.get("poll_s", 5), cfg.get("auto_sleep_s", 0), display.rotation
+    ))
+    lines.append("Spd:{} {} +P{}:{}".format(
+        display.epd.speed_preset, _fmt_sec(act_ms), pol_n, _fmt_sec(pol_ms)
+    ))
+    if len(lines) < 5:
+        lines.append("VCOM:0x{:02X} VSH1:0x{:02X} KW:{}".format(
+            display.epd.vcom, display.epd.vsh1, "ON" if display.keep_analog else "OFF"
+        ))
+    display.show_text("SYSTEM INFO", lines[:5], footer="LEFT/CTR: Back to menu", clean=True)
+
+
+def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_path=SETTINGS_PATH):
+    """Build the complete 3-level Pico e-Paper Cloud hierarchical UI.
+
+    Returns (navigator, ui_state) where:
+      - navigator is a MenuNavigator rooted at Level 1 (MENU)
+      - ui_state exposes {"cfg", "menus", "sync_timing", "save", "apply_cfg", "show_info"}
+    """
+    if cfg is None:
+        cfg = load_app_config(settings_path)
+    cb = callbacks or {}
+    boot_ms = cb.get("boot_ms", time.ticks_ms())
+    all_menus = []
+    nav_ref = [None]
 
     def sync_timing_display():
         polish_item.options = _make_polish_options(display.epd)
         polish_item.index = max(0, min(5, display.polish_passes))
         act_ms, pol_n, pol_ms = display.estimate_timing_ms()
         if display.mode == MODE_QUALITY:
-            footer = "20.0s (3-Color)"
+            footer = "20.0s (3-Color) L:Back"
         elif pol_n > 0:
-            footer = "{} +P{}:{}".format(_fmt_sec(act_ms), pol_n, _fmt_sec(pol_ms))
+            footer = "{} +P{}:{} L:Back".format(_fmt_sec(act_ms), pol_n, _fmt_sec(pol_ms))
         else:
-            footer = "{} (Polish OFF)".format(_fmt_sec(act_ms))
-        if menu_ref[0] is not None:
-            menu_ref[0].footer = footer
+            footer = "{} (Pol OFF) L:Back".format(_fmt_sec(act_ms))
+        for m in all_menus:
+            m.footer = footer
         print("[Timing] active={}ms ({}) | polish={}x ({}ms / {})".format(
             act_ms, _fmt_sec(act_ms), pol_n, pol_ms, _fmt_sec(pol_ms)
         ))
 
-    # Expert ChoiceItems (declared upfront so Easy Fix & Calibs stay synced with them)
+    def _capture_cfg():
+        cfg["led"] = bool(led_item.value)
+        cfg["alert_border"] = bool(alert_border_item.value)
+        cfg["poll_s"] = POLL_MAP.get(poll_item.value, 5)
+        cfg["auto_sleep_s"] = AUTO_SLEEP_MAP.get(auto_sleep_item.value, 0)
+        cfg["keep_warm"] = bool(keep_warm_item.value)
+        cfg["rotation"] = display.rotation
+        cfg["theme"] = display.theme
+        cfg["mode"] = display.mode
+        cfg["speed_preset"] = display.epd.speed_preset
+        cfg["polish_passes"] = display.polish_passes
+        cfg["vcom"] = display.epd.vcom
+        cfg["vsh1"] = display.epd.vsh1
+        cfg["vsl"] = display.epd.vsl
+        cfg["fr_code"] = FR_MAP.get(fr_item.value, None)
+        cfg["easy_dark"] = easy_dark_item.index
+        cfg["easy_white"] = easy_white_item.index
+        cfg["easy_blk_ghost"] = easy_blk_ghost_item.index
+        cfg["easy_wht_ghost"] = easy_wht_ghost_item.index
+        cfg["easy_refresh"] = easy_refresh_item.index
+        cfg["easy_red"] = easy_red_item.index
+        return cfg
+
+    # --- Callbacks for Hardware & Net items ---
+    def on_led(val):
+        cfg["led"] = bool(val)
+        if inputs is not None:
+            inputs.set_led_enabled(cfg["led"])
+        print("Status LED ->", "ON" if cfg["led"] else "OFF")
+
+    def on_alert_border(val):
+        cfg["alert_border"] = bool(val)
+        print("Alert Border ->", "ON" if cfg["alert_border"] else "OFF")
+
+    def on_poll(val):
+        cfg["poll_s"] = POLL_MAP.get(val, 5)
+        print("Poll cycle ->", val, "({}s)".format(cfg["poll_s"]))
+
+    def on_auto_sleep(val):
+        cfg["auto_sleep_s"] = AUTO_SLEEP_MAP.get(val, 0)
+        print("Auto sleep ->", val, "({}s)".format(cfg["auto_sleep_s"]))
+
+    def on_keep_warm(val):
+        cfg["keep_warm"] = bool(val)
+        display.set_keep_analog(cfg["keep_warm"])
+        print("Keep Warm ->", "ON" if cfg["keep_warm"] else "OFF")
+
+    def on_rotation(val):
+        deg = ROTATION_MAP.get(val, 0)
+        cfg["rotation"] = deg
+        display.set_rotation(deg)
+        if inputs is not None:
+            inputs.set_rotated_180(deg == 180)
+        print("Rotation -> {} deg".format(deg))
+
+    def on_save_settings():
+        ok = save_app_config(_capture_cfg(), settings_path)
+        tag_msg = "Saved to " + settings_path if ok else "Save failed!"
+        print(tag_msg)
+        display.show_text(
+            "SETTINGS SAVED" if ok else "SAVE FAILED",
+            [
+                "File: " + settings_path,
+                "LED:{} Alert:{} KW:{}".format(
+                    "ON" if cfg["led"] else "OFF",
+                    "ON" if cfg["alert_border"] else "OFF",
+                    "ON" if cfg["keep_warm"] else "OFF",
+                ),
+                "Poll:{}s Sleep:{}s Rot:{}".format(
+                    cfg["poll_s"], cfg["auto_sleep_s"], cfg["rotation"]
+                ),
+                "Spd:{} Pol:{}x".format(cfg["speed_preset"], cfg["polish_passes"]),
+            ],
+            footer="LEFT/CTR: Back to menu",
+            clean=False,
+        )
+
+    # --- Expert ChoiceItems ---
     def on_speed(val):
         if val.startswith("Qual"):
             display.set_mode(MODE_QUALITY)
         else:
             display.set_mode(MODE_FAST)
             display.set_speed_preset(SPEED_MAP[val])
+        cfg["mode"] = display.mode
+        cfg["speed_preset"] = display.epd.speed_preset
         sync_timing_display()
         print("Speed ->", val)
 
     def on_polish(_val):
         passes = polish_item.index
         display.set_polish_passes(passes)
+        cfg["polish_passes"] = passes
         sync_timing_display()
         print("Auto Polish ->", polish_item.value)
 
     def on_vcom(val):
         code = VCOM_MAP[val]
         display.set_voltages(vcom=code)
+        cfg["vcom"] = code
         print("VCOM -> 0x{:02X} ({})".format(code, val))
 
     def on_source_v(val):
         vsh1, vsl = SOURCE_V_MAP[val]
         display.set_voltages(vsh1=vsh1, vsl=vsl)
+        cfg["vsh1"] = vsh1
+        cfg["vsl"] = vsl
         print("Source V -> {} (VSH1=0x{:02X}, VSL=0x{:02X})".format(val, vsh1, vsl))
 
     def on_fr(val):
-        display.set_frame_rate(FR_MAP[val])
+        code = FR_MAP[val]
+        display.set_frame_rate(code)
+        cfg["fr_code"] = code
         sync_timing_display()
         print("Frame rate ->", val)
 
@@ -679,33 +902,80 @@ def create_lab_menu(display, inputs=None, on_exit=None):
 
     def on_theme(val):
         display.set_theme(THEME_DARK if val == "Dark" else THEME_LIGHT)
+        cfg["theme"] = display.theme
         print("Theme ->", val)
 
+    # --- Instantiate Widgets initialized from cfg ---
+    led_item = ToggleItem("Status LED", value=cfg.get("led", True), on_change=on_led)
+    alert_border_item = ToggleItem("Alert Border", value=cfg.get("alert_border", True), on_change=on_alert_border)
+    poll_item = ChoiceItem(
+        "Poll cycle",
+        ["5s", "15s", "30s", "60s", "5m"],
+        value=_key_for_value(POLL_MAP, cfg.get("poll_s", 5), "5s"),
+        on_change=on_poll,
+    )
+    auto_sleep_item = ChoiceItem(
+        "Auto sleep",
+        ["OFF", "1m", "5m", "15m"],
+        value=_key_for_value(AUTO_SLEEP_MAP, cfg.get("auto_sleep_s", 0), "OFF"),
+        on_change=on_auto_sleep,
+    )
+    keep_warm_item = ToggleItem("Keep Warm", value=cfg.get("keep_warm", True), on_change=on_keep_warm)
+    rotation_item = ChoiceItem(
+        "Rotation",
+        ["0 deg", "180 deg"],
+        value=_key_for_value(ROTATION_MAP, cfg.get("rotation", 0), "0 deg"),
+        on_change=on_rotation,
+    )
+
+    speed_val = "Qual 20.0s" if cfg.get("mode") == MODE_QUALITY else _key_for_value(
+        SPEED_MAP, cfg.get("speed_preset", "turbo260"), "Turbo .38s"
+    )
     speed_item = ChoiceItem(
         "Speed",
         ["Ultra .19s", "Turbo .38s", "Balnc .52s", "Crisp .84s", "Qual 20.0s"],
-        value="Turbo .38s",
+        value=speed_val,
         on_change=on_speed,
     )
     polish_item = ChoiceItem(
         "Auto Polish",
         _make_polish_options(display.epd),
-        index=display.polish_passes,
+        index=max(0, min(5, int(cfg.get("polish_passes", 5)))),
         on_change=on_polish,
     )
-    vcom_item = ChoiceItem("VCOM 0x2C", list(VCOM_MAP.keys()), value="-0.90V(24)", on_change=on_vcom)
-    source_v_item = ChoiceItem("Source V", list(SOURCE_V_MAP.keys()), value="15.0V Std", on_change=on_source_v)
-    fr_item = ChoiceItem("Frame rate", list(FR_MAP.keys()), value="Auto", on_change=on_fr)
+    vcom_item = ChoiceItem(
+        "VCOM 0x2C",
+        list(VCOM_MAP.keys()),
+        value=_key_for_value(VCOM_MAP, cfg.get("vcom", 0x24), "-0.90V(24)"),
+        on_change=on_vcom,
+    )
+    source_v_item = ChoiceItem(
+        "Source V",
+        list(SOURCE_V_MAP.keys()),
+        value=_key_for_value(SOURCE_V_MAP, (cfg.get("vsh1", 0x41), cfg.get("vsl", 0x32)), "15.0V Std"),
+        on_change=on_source_v,
+    )
+    fr_item = ChoiceItem(
+        "Frame rate",
+        list(FR_MAP.keys()),
+        value=_key_for_value(FR_MAP, cfg.get("fr_code", None), "Auto"),
+        on_change=on_fr,
+    )
     border_item = ChoiceItem("Border 3C", list(BORDER_MAP.keys()), value="Hi-Z (0s)", on_change=on_border)
-    theme_item = ChoiceItem("Theme", ["Light", "Dark"], value="Light", on_change=on_theme)
+    theme_item = ChoiceItem(
+        "Theme",
+        ["Light", "Dark"],
+        value="Dark" if cfg.get("theme") == THEME_DARK else "Light",
+        on_change=on_theme,
+    )
 
     # Beginner-friendly Easy Fix ChoiceItems (each shows exact time delta in seconds!)
-    easy_dark_item = ChoiceItem("Darker black", ["Std (+0s)", "+1 (+0.05s)", "+2 (+0.10s)"], index=0)
-    easy_white_item = ChoiceItem("Whiter white", ["Std (+0s)", "+1 (+0.16s)", "+2 (+0.32s)"], index=0)
-    easy_blk_ghost_item = ChoiceItem("Fix blk ghost", ["Std (+0s)", "Str +0.25s", "Max +0.50s"], index=0)
-    easy_wht_ghost_item = ChoiceItem("Fix wht ghost", ["Std (+0s)", "Str +0.02s", "Max +0.04s"], index=0)
-    easy_refresh_item = ChoiceItem("More refresh", ["Manual", "10x (3.6s)", "5x  (3.6s)", "Str (3.6s)"], index=0)
-    easy_red_item = ChoiceItem("Fix red tint", ["Std (+0s)", "Mid +0.03s", "Max +0.06s"], index=0)
+    easy_dark_item = ChoiceItem("Darker black", ["Std (+0s)", "+1 (+0.05s)", "+2 (+0.10s)"], index=int(cfg.get("easy_dark", 0)))
+    easy_white_item = ChoiceItem("Whiter white", ["Std (+0s)", "+1 (+0.16s)", "+2 (+0.32s)"], index=int(cfg.get("easy_white", 0)))
+    easy_blk_ghost_item = ChoiceItem("Fix blk ghost", ["Std (+0s)", "Str +0.25s", "Max +0.50s"], index=int(cfg.get("easy_blk_ghost", 0)))
+    easy_wht_ghost_item = ChoiceItem("Fix wht ghost", ["Std (+0s)", "Str +0.02s", "Max +0.04s"], index=int(cfg.get("easy_wht_ghost", 0)))
+    easy_refresh_item = ChoiceItem("More refresh", ["Manual", "10x (3.6s)", "5x  (3.6s)", "Str (3.6s)"], index=int(cfg.get("easy_refresh", 0)))
+    easy_red_item = ChoiceItem("Fix red tint", ["Std (+0s)", "Mid +0.03s", "Max +0.06s"], index=int(cfg.get("easy_red", 0)))
 
     def apply_easy_tune(_val=None):
         base_preset = SPEED_PRESETS.get(display.epd.speed_preset, SPEED_PRESETS["turbo260"])
@@ -719,13 +989,11 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         p1_w, p1_b, p2_w, p2_b, p_fr = base_preset[1], base_preset[2], base_preset[3], base_preset[4], base_preset[5]
         vcom_val = VCOM_MAP.get(vcom_item.value, 0x24)
 
-        # 1. Darker black (黒をもっと濃く)
         db = easy_dark_item.index
         black_f += db * 3
         fin_b += db * 2
         p1_b += db * 2
 
-        # 2. Whiter white (白をもっと白く)
         ww = easy_white_item.index
         if ww == 1:
             vcom_val = min(vcom_val, 0x1E)
@@ -734,7 +1002,6 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         keep_w += ww
         p2_w += ww * 4
 
-        # 3. Fix black ghosting on white (黒残像対策)
         bg = easy_blk_ghost_item.index
         white_f += bg * 5
         keep_w += bg
@@ -743,14 +1010,12 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         if bg > 0 and display.polish_passes < 2:
             display.set_polish_passes(2)
 
-        # 4. Fix white ghosting / pale text (白残像・文字ぼけ対策)
         wg = easy_wht_ghost_item.index
         fin_b += wg * 2
         if wg > 0:
             keep_b = min(3, keep_b + 1)
         p1_b += wg * 2
 
-        # 5. Fix red tint (赤み対策)
         rt = easy_red_item.index
         if rt > 0:
             reset_f += rt * 3
@@ -759,7 +1024,6 @@ def create_lab_menu(display, inputs=None, on_exit=None):
             fin_b = max(3, fin_b - rt)
             p1_b = max(0, p1_b - rt * 3)
 
-        # 6. More refresh (画面リフレッシュ不足対策)
         mr_idx = easy_refresh_item.index
         if mr_idx == 0:
             display.full_refresh_every = 0
@@ -785,13 +1049,8 @@ def create_lab_menu(display, inputs=None, on_exit=None):
             keep_black=keep_b,
             reset_frames=reset_f,
         )
+        _capture_cfg()
         sync_timing_display()
-        print(
-            "Easy Tune applied: w={} b={}+{} rst={} kb={} kw={} vcom=0x{:02X} p1={}/{} p2={}/{} every={}".format(
-                white_f, black_f, fin_b, reset_f, keep_b, keep_w, vcom_val,
-                p1_w, p1_b, p2_w, p2_b, display.full_refresh_every,
-            )
-        )
 
     for easy_it in (
         easy_dark_item,
@@ -803,21 +1062,113 @@ def create_lab_menu(display, inputs=None, on_exit=None):
     ):
         easy_it.on_change = apply_easy_tune
 
-    def show_qr_preview():
-        act_ms, pol_n, _ = display.estimate_timing_ms()
-        display.show_qr(
-            "QR PREVIEW",
-            "https://pbl.s-t.work/#lab",
-            [
-                display.epd.speed_preset + " " + _fmt_sec(act_ms),
-                "Pol:{}x V:0x{:02X}".format(pol_n, display.epd.vcom),
-                "LEFT: back",
-            ],
-            clean=True,
+    def apply_loaded_cfg():
+        display.set_theme(cfg.get("theme", THEME_LIGHT))
+        display.set_rotation(cfg.get("rotation", 0))
+        display.set_keep_analog(cfg.get("keep_warm", True))
+        if inputs is not None:
+            inputs.set_led_enabled(cfg.get("led", True))
+            inputs.set_rotated_180(cfg.get("rotation", 0) == 180)
+        if cfg.get("mode") == MODE_QUALITY:
+            display.set_mode(MODE_QUALITY)
+        else:
+            display.set_mode(MODE_FAST)
+            preset = cfg.get("speed_preset", "turbo260")
+            if preset in SPEED_PRESETS:
+                display.set_speed_preset(preset)
+        display.set_polish_passes(cfg.get("polish_passes", 5))
+        display.set_voltages(
+            vsh1=cfg.get("vsh1", 0x41),
+            vsl=cfg.get("vsl", 0x32),
+            vcom=cfg.get("vcom", 0x24),
         )
+        if cfg.get("fr_code") is not None:
+            display.set_frame_rate(cfg["fr_code"])
+        if any(
+            int(cfg.get(k, 0)) > 0
+            for k in ("easy_dark", "easy_white", "easy_blk_ghost", "easy_wht_ghost", "easy_refresh", "easy_red")
+        ):
+            apply_easy_tune()
+        sync_timing_display()
+
+    def show_info():
+        extra = cb["get_system_info"]() if cb.get("get_system_info") else None
+        show_system_info_screen(display, _capture_cfg(), extra_lines=extra, boot_ms=boot_ms)
+
+    def on_status():
+        if cb.get("on_status"):
+            cb["on_status"]()
+        else:
+            show_info()
+
+    def on_sync():
+        if cb.get("on_sync"):
+            if nav_ref[0] is not None:
+                nav_ref[0].close()
+            cb["on_sync"]()
+        else:
+            display.show_text(
+                "SYNC MESSAGE",
+                ["Demo mode: no Wi-Fi", "Use main.py for cloud sync"],
+                footer="LEFT/CTR: Back to menu",
+            )
+
+    def on_back_home():
+        if nav_ref[0] is not None:
+            nav_ref[0].close()
+        if cb.get("on_home"):
+            cb["on_home"]()
+
+    def on_repair_qr():
+        if cb.get("on_repair_qr"):
+            if nav_ref[0] is not None:
+                nav_ref[0].close()
+            cb["on_repair_qr"]()
+        else:
+            act_ms, pol_n, _ = display.estimate_timing_ms()
+            display.show_qr(
+                "RE-PAIR QR",
+                "https://pbl.s-t.work/#demo",
+                [
+                    "Scan to pair",
+                    display.epd.speed_preset + " " + _fmt_sec(act_ms),
+                    "Pol:{}x V:0x{:02X}".format(pol_n, display.epd.vcom),
+                    "LEFT: back",
+                ],
+                clean=True,
+            )
+
+    def on_reboot():
+        if cb.get("on_reboot"):
+            cb["on_reboot"]()
+            return
+        display.show_text(
+            "REBOOTING...",
+            ["Saving state & restarting", "Pico e-Paper Cloud"],
+            footer="Please wait...",
+        )
+        display.wait_idle()
+        if hasattr(machine, "reset"):
+            try:
+                machine.reset()
+                return
+            except Exception:
+                pass
+        print("Reboot requested (simulator fallback: returning to menu).")
 
     def reset_all_defaults():
         display.reset_defaults()
+        cfg.clear()
+        cfg.update(DEFAULT_APP_CONFIG)
+        if inputs is not None:
+            inputs.set_led_enabled(True)
+            inputs.set_rotated_180(False)
+        led_item.value = True
+        alert_border_item.value = True
+        poll_item.value = "5s"
+        auto_sleep_item.value = "OFF"
+        keep_warm_item.value = True
+        rotation_item.value = "0 deg"
         speed_item.value = "Turbo .38s"
         vcom_item.value = "-0.90V(24)"
         source_v_item.value = "15.0V Std"
@@ -830,61 +1181,138 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         easy_wht_ghost_item.index = 0
         easy_refresh_item.index = 0
         easy_red_item.index = 0
+        save_app_config(cfg, settings_path)
         sync_timing_display()
-        print("All e-Paper settings reset to defaults!")
-        if menu_ref[0] is not None:
-            menu_ref[0].page = 0
-            menu_ref[0].row_in_page = 0
-            menu_ref[0].show(clean=True)
+        print("All settings reset to defaults!")
+        if nav_ref[0] is not None:
+            nav_ref[0].reshow(clean=True)
 
     def _run_interactive_calib(fn):
         fn()
+        _capture_cfg()
         sync_timing_display()
-        if inputs is not None and menu_ref[0] is not None:
-            menu_ref[0].show(clean=True)
+        if inputs is not None and nav_ref[0] is not None:
+            nav_ref[0].reshow(clean=True)
 
-    items = [
-        # Page 1: Easy Fix (初心者向け・お悩み別クイック調整 1)
-        easy_dark_item,
-        easy_white_item,
-        easy_blk_ghost_item,
-        easy_wht_ghost_item,
-        # Page 2: Easy Fix (お悩み別クイック調整 2) & Reset
-        easy_refresh_item,
-        easy_red_item,
+    # --- Level 3A: Display & Easy Fix ---
+    display_menu = Menu(
+        display,
+        title="< SET > DISPLAY",
+        items=[
+            easy_dark_item,
+            easy_white_item,
+            easy_blk_ghost_item,
+            easy_wht_ghost_item,
+            easy_refresh_item,
+            easy_red_item,
+            theme_item,
+            rotation_item,
+        ],
+    )
+
+    # --- Level 3B: Hardware & Network ---
+    hw_menu = Menu(
+        display,
+        title="< SET > HW/NET",
+        items=[
+            led_item,
+            alert_border_item,
+            poll_item,
+            auto_sleep_item,
+            keep_warm_item,
+            border_item,
+            ActionItem("Save settings", tag="[Save]", on_select=on_save_settings),
+        ],
+    )
+
+    # --- Level 3C: Expert & Calibration ---
+    expert_menu = Menu(
+        display,
+        title="< SET > EXPERT",
+        items=[
+            speed_item,
+            polish_item,
+            vcom_item,
+            source_v_item,
+            fr_item,
+            ActionItem("Source V Cal", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_source_v_calibration(display, inputs, source_v_item))),
+            ActionItem("White Calib", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_white_calibration(display, inputs))),
+            ActionItem("Black Calib", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_black_calibration(display, inputs))),
+            ActionItem("VCOM Calib", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_vcom_calibration(display, inputs, vcom_item))),
+            ActionItem("Polish 0/1/2", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_polish_comparison(display, inputs, polish_item))),
+            ActionItem("Speed Bench", tag="[Ms]", on_select=lambda: run_speed_benchmark(display)),
+            ActionItem("Ghost Stress", tag="[Run]", on_select=lambda: run_ghost_stress(display)),
+        ],
+    )
+
+    # --- Level 3D: System & Power ---
+    system_items = [
+        ActionItem("System Info", tag="[Info]", on_select=show_info),
         ActionItem("Fast Clean", tag="[3.6s]", on_select=lambda: display.force_clean(fast=True)),
-        ActionItem("Reset Default", tag="[3.6s]", on_select=reset_all_defaults),
-        # Page 3: Expert Speed & Voltage
-        speed_item,
-        polish_item,
-        vcom_item,
-        source_v_item,
-        # Page 4: Expert Panel & Base-Voltage Calibration
-        fr_item,
-        border_item,
-        theme_item,
-        ActionItem("Source V Cal", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_source_v_calibration(display, inputs, source_v_item))),
-        # Page 5: All Other Interactive Hardware Calibrations
-        ActionItem("White Calib", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_white_calibration(display, inputs))),
-        ActionItem("Black Calib", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_black_calibration(display, inputs))),
-        ActionItem("VCOM Calib", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_vcom_calibration(display, inputs, vcom_item))),
-        ActionItem("Polish 0/1/2", tag="[Cal]", on_select=lambda: _run_interactive_calib(lambda: run_polish_comparison(display, inputs, polish_item))),
-        # Page 6: Preview, Benchmark & Full OTP Clear
-        ActionItem("QR Preview", tag="[QR]", on_select=show_qr_preview),
-        ActionItem("Speed Bench", tag="[Ms]", on_select=lambda: run_speed_benchmark(display)),
-        ActionItem("Ghost Stress", tag="[Run]", on_select=lambda: run_ghost_stress(display)),
         ActionItem("Full Clear", tag="[20s]", on_select=lambda: display.force_clean(fast=False)),
-        # Page 7: Exit
-        ActionItem("Sleep & Exit", tag="[Quit]", on_select=on_exit),
+        ActionItem("Reset Default", tag="[3.6s]", on_select=reset_all_defaults),
+        ActionItem("Re-pair QR", tag="[QR]", on_select=on_repair_qr),
+        ActionItem("Reboot", tag="[Boot]", on_select=on_reboot),
     ]
-    menu = Menu(display, items=items, title="e-Paper LAB")
-    menu_ref[0] = menu
-    sync_timing_display()
-    return menu
+    if cb.get("on_exit") is not None:
+        system_items.append(ActionItem("Sleep & Exit", tag="[Quit]", on_select=cb["on_exit"]))
+    system_menu = Menu(display, title="< SET > SYSTEM", items=system_items)
+
+    # --- Level 2: Settings Hub ---
+    settings_menu = Menu(
+        display,
+        title="< SETTINGS",
+        items=[
+            SubmenuItem("Display & Easy", target=display_menu),
+            SubmenuItem("Hardware & Net", target=hw_menu),
+            SubmenuItem("Expert & Calib", target=expert_menu),
+            SubmenuItem("System & Power", target=system_menu),
+        ],
+    )
+
+    # --- Level 1: Root Product Menu ---
+    root_menu = Menu(
+        display,
+        title="MENU",
+        items=[
+            ActionItem("Back to Board", tag="[Home]", on_select=on_back_home),
+            ActionItem("Get Message", tag="[Sync]", on_select=on_sync),
+            ActionItem("Device Status", tag="[Info]", on_select=on_status),
+            SubmenuItem("Settings", target=settings_menu),
+        ],
+    )
+
+    all_menus.extend([root_menu, settings_menu, display_menu, hw_menu, expert_menu, system_menu])
+    nav = MenuNavigator(display, root_menu, on_exit=cb.get("on_home"))
+    nav_ref[0] = nav
+    apply_loaded_cfg()
+
+    ui_state = {
+        "cfg": cfg,
+        "menus": {
+            "root": root_menu,
+            "settings": settings_menu,
+            "display": display_menu,
+            "hw": hw_menu,
+            "expert": expert_menu,
+            "system": system_menu,
+        },
+        "sync_timing": sync_timing_display,
+        "save": lambda: save_app_config(_capture_cfg(), settings_path),
+        "apply_cfg": apply_loaded_cfg,
+        "show_info": show_info,
+    }
+    return nav, ui_state
+
+
+def create_lab_menu(display, inputs=None, on_exit=None):
+    """Compatibility wrapper returning the hierarchical MenuNavigator."""
+    nav, _ = create_product_ui(display, inputs=inputs, callbacks={"on_exit": on_exit})
+    return nav
 
 
 def run_lab(display=None, inputs=None):
-    """Run the interactive on-device e-Paper Calibration & Config Lab loop."""
+    """Run the full Pico e-Paper Cloud interactive product UI demo (Level 0..3)."""
     own_display = display is None
     own_inputs = inputs is None
     if own_display:
@@ -893,29 +1321,103 @@ def run_lab(display=None, inputs=None):
         inputs = ButtonInput(enable_serial=True)
 
     running = [True]
+    boot_ms = time.ticks_ms()
+    demo_msgs = [
+        ("PICO e-PAPER CLOUD", ["Welcome to your smart", "desk signboard!", "", "Press U/D/L/R for Menu"]),
+        ("NEW MESSAGE #1", ["Meeting in Room 302", "at 14:30 today.", "", "CTR: Next / Clear Alert"]),
+        ("NEW MESSAGE #2", ["Coffee break at 15:00!", "Status: Online (Demo)", "", "CTR: Next / Clear Alert"]),
+    ]
+    state = {
+        "screen": "home",   # "home", "menu", "overlay", "sleeping"
+        "msg_idx": 0,
+        "alert_active": False,
+        "last_input_ms": time.ticks_ms(),
+    }
+
+    def render_home(clean=False):
+        state["screen"] = "home"
+        title, lines = demo_msgs[state["msg_idx"]]
+        display.show_text(title, lines, footer="CTR:Sync  Arrows:Menu", clean=clean)
+
+    def demo_sync():
+        state["msg_idx"] = (state["msg_idx"] + 1) % len(demo_msgs)
+        render_home(clean=False)
+        if ui_state["cfg"].get("alert_border", True):
+            display.set_border("red")
+            state["alert_active"] = True
 
     def stop_lab():
         running[0] = False
 
-    menu = create_lab_menu(display, inputs=inputs, on_exit=stop_lab)
+    nav, ui_state = create_product_ui(
+        display,
+        inputs=inputs,
+        callbacks={
+            "boot_ms": boot_ms,
+            "on_home": lambda: render_home(clean=False),
+            "on_sync": demo_sync,
+            "on_exit": stop_lab,
+            "get_system_info": lambda: ["Mode: Standalone Demo", "Wi-Fi: Not connected"],
+        },
+    )
+
     print(
-        "e-Paper Lab ready! (preset={}, polish={}x, serial={}, irq={})".format(
-            display.epd.speed_preset, display.polish_passes, inputs.serial_enabled, inputs.irq_enabled
+        "Pico e-Paper Cloud UI ready! (preset={}, polish={}x, rot={}, serial={}, irq={})".format(
+            display.epd.speed_preset,
+            display.polish_passes,
+            display.rotation,
+            inputs.serial_enabled,
+            inputs.irq_enabled,
         )
     )
-    menu.show()
-    print("Lab menu shown. U/D:Move R/Enter:Open L:Back")
+    render_home(clean=False)
+    print("Home Board shown. Arrows:Menu  Enter:Sync  L:Back")
 
     try:
         while running[0]:
             keys = inputs.poll()
             if keys:
+                state["last_input_ms"] = time.ticks_ms()
                 print("Keys:", keys)
-                if menu.visible:
-                    menu.handle_keys(keys)
+                if state["screen"] == "sleeping":
+                    state["screen"] = "home"
+                    render_home(clean=False)
+                elif nav.visible:
+                    nav.handle_keys(keys)
+                    if not nav.visible and state["screen"] == "menu":
+                        # Action opened an overlay screen (Info/Bench/QR/Saved)
+                        state["screen"] = "overlay"
+                elif state["screen"] == "overlay":
+                    if any(k in ("LEFT", "CENTER", "UP", "DOWN") for k in keys):
+                        state["screen"] = "menu"
+                        nav.reshow(clean=True)
                 else:
-                    if any(k in ("UP", "DOWN", "LEFT", "CENTER") for k in keys):
-                        menu.show(clean=True)
+                    # Level 0: Home / Message Board
+                    if "CENTER" in keys:
+                        if state["alert_active"]:
+                            display.set_border("white")
+                            state["alert_active"] = False
+                        else:
+                            demo_sync()
+                    else:
+                        if state["alert_active"]:
+                            display.set_border("white")
+                            state["alert_active"] = False
+                        state["screen"] = "menu"
+                        nav.open(clean=False, reset_cursor=True)
+
+            # Honor Auto Sleep timer when idle on Home
+            auto_s = ui_state["cfg"].get("auto_sleep_s", 0)
+            if (
+                auto_s > 0
+                and state["screen"] == "home"
+                and not display.is_busy()
+                and time.ticks_diff(time.ticks_ms(), state["last_input_ms"]) >= auto_s * 1000
+            ):
+                print("Auto sleep triggered after {}s idle.".format(auto_s))
+                display.sleep()
+                state["screen"] = "sleeping"
+
             display.tick()
             time.sleep_ms(2)
     finally:
@@ -923,4 +1425,4 @@ def run_lab(display=None, inputs=None):
             inputs.stop()
         if own_display:
             display.sleep()
-        print("e-Paper Lab exited cleanly.")
+        print("Pico e-Paper Cloud UI exited cleanly.")

@@ -55,6 +55,13 @@ try:
     import ubinascii as binascii
 except ImportError:
     import binascii
+try:
+    import ujson as json
+except ImportError:
+    try:
+        import json
+    except ImportError:
+        json = None
 
 from epaper_2in66_b import EPD_2in66_B
 
@@ -96,6 +103,7 @@ def _detect_bit_order():
 
 _BIT_ORDER = _detect_bit_order()
 _rotate_rect_viper = None
+_rotate_rect_viper_180 = None
 
 if micropython is not None and _BIT_ORDER == "lsb":
     @micropython.viper
@@ -114,6 +122,22 @@ if micropython is not None and _BIT_ORDER == "lsb":
                     dst[dst_idx] = dst[dst_idx] | dst_mask
                 else:
                     dst[dst_idx] = dst[dst_idx] & dst_inv
+
+    @micropython.viper
+    def _rotate_rect_viper_180(src: ptr8, dst: ptr8, x0: int, y0: int, x1: int, y1: int, invert_out: int):
+        # 180-deg rotated landscape: (x, y) -> physical (y, 295 - x)
+        for y in range(y0, y1):
+            src_row = y * 37
+            dst_col = y >> 3
+            dst_mask = 1 << (y & 7)
+            dst_inv = 0xFF ^ dst_mask
+            for x in range(x0, x1):
+                src_bit = 1 if (src[src_row + (x >> 3)] & (1 << (x & 7))) else 0
+                dst_idx = (295 - x) * 19 + dst_col
+                if src_bit ^ invert_out:
+                    dst[dst_idx] = dst[dst_idx] | dst_mask
+                else:
+                    dst[dst_idx] = dst[dst_idx] & dst_inv
 elif micropython is not None and _BIT_ORDER == "msb":
     @micropython.viper
     def _rotate_rect_viper(src: ptr8, dst: ptr8, x0: int, y0: int, x1: int, y1: int, invert_out: int):
@@ -127,6 +151,22 @@ elif micropython is not None and _BIT_ORDER == "msb":
             for x in range(x0, x1):
                 src_bit = 1 if (src[src_row + (x >> 3)] & (0x80 >> (x & 7))) else 0
                 dst_idx = x * 19 + dst_col
+                if src_bit ^ invert_out:
+                    dst[dst_idx] = dst[dst_idx] | dst_mask
+                else:
+                    dst[dst_idx] = dst[dst_idx] & dst_inv
+
+    @micropython.viper
+    def _rotate_rect_viper_180(src: ptr8, dst: ptr8, x0: int, y0: int, x1: int, y1: int, invert_out: int):
+        # 180-deg rotated landscape: (x, y) -> physical (y, 295 - x)
+        for y in range(y0, y1):
+            src_row = y * 37
+            dst_col = y >> 3
+            dst_mask = 0x80 >> (y & 7)
+            dst_inv = 0xFF ^ dst_mask
+            for x in range(x0, x1):
+                src_bit = 1 if (src[src_row + (x >> 3)] & (0x80 >> (x & 7))) else 0
+                dst_idx = (295 - x) * 19 + dst_col
                 if src_bit ^ invert_out:
                     dst[dst_idx] = dst[dst_idx] | dst_mask
                 else:
@@ -178,6 +218,30 @@ def _buffer_has_ink(buf):
     return False
 
 
+def load_settings(path="settings.json"):
+    """Load persisted JSON settings dict from flash (returns {} if absent/corrupt)."""
+    if json is None:
+        return {}
+    try:
+        with open(path, "r") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_settings(data, path="settings.json"):
+    """Persist settings dict as JSON to flash (returns True on success)."""
+    if json is None or not isinstance(data, dict):
+        return False
+    try:
+        with open(path, "w") as fh:
+            json.dump(data, fh)
+        return True
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------------------
 # Display: high-level landscape 296x152 display manager
 # ---------------------------------------------------------------------------
@@ -207,11 +271,13 @@ class Display:
         baked_profile="fast",
         fresh_profile=None,
         vcom=0x24,
+        rotation=0,
     ):
         self.width = LANDSCAPE_WIDTH
         self.height = LANDSCAPE_HEIGHT
         self.mode = mode if mode in (MODE_FAST, MODE_QUALITY) else MODE_FAST
         self.theme = theme if theme in (THEME_LIGHT, THEME_DARK) else THEME_LIGHT
+        self.rotation = 180 if int(rotation) == 180 else 0
         self.white_start = bool(white_start)
         self.full_refresh_every = max(0, int(full_refresh_every))
         self.keep_analog = bool(keep_analog)
@@ -266,6 +332,19 @@ class Display:
             raise ValueError("theme must be 'light' or 'dark'")
         self.theme = theme
 
+    def set_rotation(self, degrees):
+        """Set landscape orientation: 0 (standard) or 180 (upside-down)."""
+        deg = 180 if int(degrees) == 180 else 0
+        self.rotation = deg
+
+    def set_keep_analog(self, enabled):
+        """Toggle Keep-Warm analog rails between consecutive partial updates."""
+        self.wait_idle()
+        self.keep_analog = bool(enabled)
+        self.epd.keep_analog_in_partial = self.keep_analog
+        if not self.keep_analog and getattr(self.epd, "_analog_warm", False):
+            self.epd.power_off_analog()
+
     def set_speed_preset(self, preset):
         """Switch paired partial/polish preset ('turbo260', 'balanced', 'crisp')."""
         self.wait_idle()
@@ -316,10 +395,13 @@ class Display:
         return (act_ms, self.polish_passes, pol_ms)
 
     def reset_defaults(self):
-        """Restore default mode, theme, speed preset, voltages, border, and 5x polish."""
+        """Restore default mode, theme, rotation, keep-analog, speed preset, voltages, border, and 5x polish."""
         self.wait_idle()
         self.mode = MODE_FAST
         self.theme = THEME_LIGHT
+        self.rotation = 0
+        self.keep_analog = True
+        self.epd.keep_analog_in_partial = True
         self.full_refresh_every = 0
         self.polish_passes = 5
         self.auto_polish = True
@@ -334,6 +416,15 @@ class Display:
         x0, y0, w, h = rect
         x1 = x0 + w
         y1 = y0 + h
+        if self.rotation == 180:
+            if _rotate_rect_viper_180 is not None:
+                _rotate_rect_viper_180(src_buf, dst_buf, x0, y0, x1, y1, invert_out)
+                return
+            for y in range(y0, y1):
+                for x in range(x0, x1):
+                    val = src_fb.pixel(x, y)
+                    dst_fb.pixel(y, LANDSCAPE_WIDTH - 1 - x, (1 - val) if invert_out else val)
+            return
         if _rotate_rect_viper is not None:
             _rotate_rect_viper(src_buf, dst_buf, x0, y0, x1, y1, invert_out)
             return
@@ -424,8 +515,12 @@ class Display:
         lx, ly, lw, lh = target
         self._sync_black(target)
 
-        phys_x = LANDSCAPE_HEIGHT - (ly + lh)
-        phys_y = lx
+        if self.rotation == 180:
+            phys_x = ly
+            phys_y = LANDSCAPE_WIDTH - (lx + lw)
+        else:
+            phys_x = LANDSCAPE_HEIGHT - (ly + lh)
+            phys_y = lx
         phys_w = lh
         phys_h = lw
 
@@ -642,6 +737,13 @@ class ButtonInput:
     desktop simulator where Pin.irq is absent.
     """
 
+    _ROT180_MAP = {
+        "UP": "DOWN",
+        "DOWN": "UP",
+        "LEFT": "RIGHT",
+        "RIGHT": "LEFT",
+    }
+
     def __init__(
         self,
         pins=None,
@@ -650,6 +752,8 @@ class ButtonInput:
         use_irq=True,
         debounce_ms=160,
         led_pin="LED",
+        led_enabled=True,
+        rotated_180=False,
     ):
         pin_map = DEFAULT_BUTTON_PINS if pins is None else pins
         self.buttons = {
@@ -658,6 +762,8 @@ class ButtonInput:
         }
         self._names = list(self.buttons.keys())
         self.led = machine.Pin(led_pin, machine.Pin.OUT) if led_pin is not None else None
+        self.led_enabled = bool(led_enabled)
+        self.rotated_180 = bool(rotated_180)
         self._debounce_ms = max(20, int(debounce_ms))
         self._bootsel_enabled = bool(enable_bootsel) and rp2 is not None and hasattr(rp2, "bootsel_button")
         self._prev_state = {name: 1 for name in self.buttons}
@@ -710,8 +816,26 @@ class ButtonInput:
                 self._head = nxt
         return _handler
 
+    def set_led_enabled(self, enabled):
+        """Enable or disable the Pico status LED feedback on input."""
+        self.led_enabled = bool(enabled)
+        if not self.led_enabled and self.led is not None:
+            try:
+                self.led.value(0)
+            except Exception:
+                pass
+
+    def set_rotated_180(self, flipped):
+        """Rotate physical 5-way switch directions 180 degrees (UP<->DOWN, LEFT<->RIGHT)."""
+        self.rotated_180 = bool(flipped)
+
+    def _remap_physical(self, name):
+        if self.rotated_180:
+            return self._ROT180_MAP.get(name, name)
+        return name
+
     def _toggle_led(self):
-        if self.led is not None:
+        if self.led_enabled and self.led is not None:
             try:
                 self.led.toggle()
             except Exception:
@@ -741,7 +865,7 @@ class ButtonInput:
                 time.sleep_ms(18)
                 if pin.value() == 0:
                     self._toggle_led()
-                    events.append(name)
+                    events.append(self._remap_physical(name))
             self._prev_state[name] = val
 
     def _poll_serial_keys(self, events):
@@ -799,7 +923,7 @@ class ButtonInput:
                 idx = self._ring[self._tail]
                 self._tail = (self._tail + 1) & 31
                 self._toggle_led()
-                events.append(self._names[idx])
+                events.append(self._remap_physical(self._names[idx]))
         else:
             self._poll_gpio_edges(events)
 
@@ -843,6 +967,18 @@ class ActionItem:
     def __init__(self, label, on_select=None, tag="[Open]"):
         self.label = str(label)
         self.on_select = on_select
+        self.tag = str(tag)
+
+
+class SubmenuItem:
+    """Menu row that opens a child Menu on RIGHT or CENTER (shows '>')."""
+
+    kind = "submenu"
+
+    def __init__(self, label, target=None, on_open=None, tag=">"):
+        self.label = str(label)
+        self.target = target
+        self.on_open = on_open
         self.tag = str(tag)
 
 
@@ -911,11 +1047,13 @@ class Menu:
     POP_ROW_STEP = 16
     POP_ROW_H = 15
 
-    def __init__(self, display, items, title="MENU", footer=None):
+    def __init__(self, display, items, title="MENU", footer=None, on_back=None):
         self.display = display
         self.items = list(items)
         self.title = str(title)
         self.footer = footer
+        self.on_back = on_back
+        self._navigator = None
         self.page = 0
         self.row_in_page = 0
         self.popup_open = False
@@ -1023,6 +1161,8 @@ class Menu:
         fb.fill_rect(0, 134, LANDSCAPE_WIDTH, 18, COLOR_WHITE)
         if self.footer is not None:
             hint = str(self.footer)
+        elif self.on_back is not None:
+            hint = "U/D:Sel R:Open L:Back"
         else:
             hint = "U/D:Sel R/CTR:Open"
         fb.text(hint[:30], 8, 140, COLOR_BLACK)
@@ -1179,6 +1319,8 @@ class Menu:
             return None, None
 
         if key == "LEFT":
+            if self.on_back is not None:
+                return None, self.on_back
             return None, None
 
         if key == "RIGHT":
@@ -1187,6 +1329,8 @@ class Menu:
                 self.popup_open = True
                 self.popup_cursor = item.index
                 return self._popup_rect(), None
+            if item.kind == "submenu":
+                return None, self._submenu_callback(item)
             return None, None
 
         if key == "CENTER":
@@ -1195,6 +1339,8 @@ class Menu:
                 self.popup_open = True
                 self.popup_cursor = item.index
                 return self._popup_rect(), None
+            if item.kind == "submenu":
+                return None, self._submenu_callback(item)
             if item.kind == "toggle":
                 item.value = not item.value
                 y0 = self.LIST_TOP + self.row_in_page * self.ROW_STEP
@@ -1203,6 +1349,17 @@ class Menu:
             if item.kind == "action":
                 return None, item.on_select
         return None, None
+
+    def _submenu_callback(self, item):
+        if item.on_open is not None:
+            return item.on_open
+        if item.target is not None and self._navigator is not None:
+            def _open(it=item, nav=self._navigator):
+                dest = it.target() if callable(it.target) else it.target
+                if dest is not None:
+                    nav.push(dest)
+            return _open
+        return None
 
     def handle_keys(self, keys, async_update=True):
         """Process a batch of keys with automatic coalescing and partial refresh.
@@ -1231,6 +1388,7 @@ class Menu:
                 epoch_before = self.display._content_epoch
                 mode_before = self.display.mode
                 theme_before = self.display.theme
+                rotation_before = self.display.rotation
                 footer_before = self.footer
                 callback()
                 if not self.visible or (
@@ -1241,7 +1399,11 @@ class Menu:
                     self.visible = False
                     self.popup_open = False
                     return True
-                if self.display.mode != mode_before or self.display.theme != theme_before:
+                if (
+                    self.display.mode != mode_before
+                    or self.display.theme != theme_before
+                    or self.display.rotation != rotation_before
+                ):
                     dirty = (0, 0, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT)
                 elif self.footer != footer_before:
                     dirty = _union_rect(dirty, (0, 132, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT - 132))
@@ -1259,3 +1421,88 @@ class Menu:
         if not key:
             return False
         return self.handle_keys([key], async_update=async_update)
+
+
+class MenuNavigator:
+    """Stack-based hierarchical menu controller with universal LEFT=Back navigation.
+
+    Pushing a submenu hides the parent and wires LEFT to pop back; popping from
+    the root menu closes the menu stack and invokes on_exit() (e.g. returning
+    to the Level 0 Home / Message Board).
+    """
+
+    def __init__(self, display, root_menu, on_exit=None):
+        self.display = display
+        self.root_menu = root_menu
+        self.on_exit = on_exit
+        self._stack = []
+
+    @property
+    def visible(self):
+        return bool(self._stack) and self._stack[-1].visible
+
+    @property
+    def current(self):
+        return self._stack[-1] if self._stack else None
+
+    @property
+    def depth(self):
+        return len(self._stack)
+
+    def _bind(self, menu):
+        menu._navigator = self
+        menu.on_back = self.pop
+
+    def open(self, clean=False, reset_cursor=False):
+        """Open the root menu (clearing any prior stack)."""
+        self.close()
+        self._bind(self.root_menu)
+        if reset_cursor:
+            self.root_menu.page = 0
+            self.root_menu.row_in_page = 0
+        self.root_menu.popup_open = False
+        self._stack.append(self.root_menu)
+        self.root_menu.show(clean=clean)
+
+    def push(self, menu, clean=False):
+        """Push a child menu onto the navigation stack and display it."""
+        if self._stack:
+            self._stack[-1].hide()
+        self._bind(menu)
+        menu.popup_open = False
+        self._stack.append(menu)
+        menu.show(clean=clean)
+
+    def pop(self, clean=False):
+        """Pop the current menu (LEFT=Back). Exits to Home when popping root."""
+        if not self._stack:
+            return False
+        top = self._stack.pop()
+        top.hide()
+        if self._stack:
+            parent = self._stack[-1]
+            parent.popup_open = False
+            parent.show(clean=clean)
+            return True
+        if self.on_exit is not None:
+            self.on_exit()
+        return False
+
+    def close(self):
+        """Hide all menus and clear the stack without invoking on_exit()."""
+        while self._stack:
+            self._stack.pop().hide()
+
+    def reshow(self, clean=False):
+        """Redraw the currently active menu (e.g. after returning from a calibration screen)."""
+        if self._stack:
+            self._stack[-1].show(clean=clean)
+
+    def handle_keys(self, keys, async_update=True):
+        """Route keys to the top menu on the stack (or open root if closed)."""
+        if not keys:
+            return False
+        if not self._stack:
+            self.open()
+            return True
+        return self._stack[-1].handle_keys(keys, async_update=async_update)

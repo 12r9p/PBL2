@@ -19,14 +19,11 @@ except ImportError:
         DEVICE_TOKEN_FILE = "device_token.txt"
 
 from epaper_ui import (
-    ActionItem,
     ButtonInput,
-    ChoiceItem,
     Display,
     MODE_FAST,
-    MODE_QUALITY,
-    Menu,
 )
+from epaper_lab import create_product_ui
 
 DEVICE_TOKEN_FILE = getattr(config, "DEVICE_TOKEN_FILE", "device_token.txt")
 # Short interval for bench testing; raise this after the experiment.
@@ -189,7 +186,7 @@ def draw_pairing(display, claim_url, status="スマホでQRを読取"):
     )
 
 
-def poll_display_message(display, token, last_updated_at):
+def poll_display_message(display, token, last_updated_at, cache=None):
     path = "/api/device/message"
     if last_updated_at:
         path += "?since=" + last_updated_at
@@ -202,6 +199,10 @@ def poll_display_message(display, token, last_updated_at):
     text = message.get("message", "") or ""
     black_bitmap = message.get("bitmap_black")
     red_bitmap = message.get("bitmap_red")
+    if cache is not None:
+        cache["black"] = black_bitmap
+        cache["red"] = red_bitmap
+        cache["text"] = str(text)
     if black_bitmap and red_bitmap:
         display.show_bitmap(black_bitmap, red_bitmap, clean=True)
     else:
@@ -215,6 +216,7 @@ def poll_display_message(display, token, last_updated_at):
 
 def main():
     print("Starting Pico e-Paper Cloud")
+    boot_ms = time.ticks_ms()
     display = Display(mode=MODE_FAST)
     inputs = ButtonInput()
 
@@ -228,56 +230,102 @@ def main():
         "paired": False,
         "last_message_updated": "",
         "last_message_poll": time.ticks_ms(),
+        "screen": "home",   # "home", "menu", "overlay", "sleeping"
+        "alert_active": False,
+        "last_input_ms": time.ticks_ms(),
+        "last_msg": {"black": None, "red": None, "text": ""},
     }
+
+    def clear_alert_border():
+        if state["alert_active"]:
+            display.set_border("white")
+            state["alert_active"] = False
+
+    def trigger_alert_border():
+        if ui_state["cfg"].get("alert_border", True):
+            display.set_border("red")
+            state["alert_active"] = True
+
+    def show_home(clean=False):
+        state["screen"] = "home"
+        msg = state["last_msg"]
+        if msg["black"] and msg["red"]:
+            display.show_bitmap(msg["black"], msg["red"], clean=clean)
+        elif msg["text"]:
+            display.show_text("Worker message", [msg["text"][:35], "CTR:Sync  Arrows:Menu"], clean=clean)
+        else:
+            display.show_text(
+                "DEVICE CONNECTED",
+                ["Open pbl.s-t.work", "CTR: get message", "Arrows: open menu"],
+                footer="L/R/U/D: Menu",
+                clean=clean,
+            )
 
     def fetch_message():
         if not (wifi_ok and state["token"]):
+            show_home(clean=False)
             return
         try:
             prev = state["last_message_updated"]
-            state["last_message_updated"] = poll_display_message(display, state["token"], prev)
+            state["last_message_updated"] = poll_display_message(
+                display, state["token"], prev, cache=state["last_msg"]
+            )
             state["last_message_poll"] = time.ticks_ms()
             if state["last_message_updated"] != prev:
-                menu.hide()
+                nav.close()
+                state["screen"] = "home"
+                trigger_alert_border()
+            elif not nav.visible:
+                show_home(clean=False)
         except Exception as exc:
             print("Worker request failed:", exc)
-            display.show_text("Worker error", [str(exc)[:34]])
-            menu.hide()
+            nav.close()
+            state["screen"] = "overlay"
+            display.show_text("Worker error", [str(exc)[:34]], footer="LEFT/CTR: Back")
 
-    def show_status():
+    def get_system_info():
         wlan = network.WLAN(network.STA_IF)
         if wlan.isconnected():
-            display.show_text(
-                "Device status",
-                ["Wi-Fi connected", "RSSI: {} dBm".format(wlan.status("rssi")), "Open pbl.s-t.work"],
-                footer="UP/DOWN/LEFT: Menu",
-                clean=True,
-            )
-        else:
-            display.show_text("Device status", ["Wi-Fi disconnected"], footer="UP/DOWN/LEFT: Menu", clean=True)
+            ip = wlan.ifconfig()[0] if hasattr(wlan, "ifconfig") else "?"
+            rssi = wlan.status("rssi")
+            return [
+                "Wi-Fi: {} ({}dBm)".format(ip, rssi),
+                "Paired: {}".format("YES" if state["paired"] else "NO"),
+            ]
+        return ["Wi-Fi: Disconnected", "Paired: {}".format("YES" if state["paired"] else "NO")]
 
-    def show_home():
-        display.show_text(
-            "DEVICE CONNECTED",
-            ["Open pbl.s-t.work", "CENTER: get message", "UP/DOWN: open menu"],
-            clean=True,
-        )
+    def show_status():
+        ui_state["show_info"]()
 
-    def on_refresh_mode(value):
-        mode = MODE_FAST if value == "FAST" else MODE_QUALITY
-        display.set_mode(mode)
-        print("Refresh mode:", mode)
+    def repair_qr():
+        clear_alert_border()
+        nav.close()
+        if not wifi_ok:
+            state["screen"] = "overlay"
+            display.show_text("Re-pair QR", ["Wi-Fi not connected"], footer="LEFT/CTR: Back")
+            return
+        try:
+            remove_device_token()
+            state["token"], state["claim_url"] = request_pairing()
+            state["paired"] = False
+            state["screen"] = "home"
+            draw_pairing(display, state["claim_url"], "New pairing QR")
+        except Exception as exc:
+            print("Re-pair failed:", exc)
+            state["screen"] = "overlay"
+            display.show_text("Re-pair failed", [str(exc)[:34]], footer="LEFT/CTR: Back")
 
-    menu = Menu(
+    nav, ui_state = create_product_ui(
         display,
-        title="Pico e-Paper",
-        items=[
-            ActionItem("Get message", tag="[Get]", on_select=fetch_message),
-            ActionItem("Device status", tag="[Info]", on_select=show_status),
-            ActionItem("Return to home", tag="[Home]", on_select=show_home),
-            ChoiceItem("Refresh mode", ["FAST", "Quality"], value="FAST", on_change=on_refresh_mode),
-            ActionItem("Clean screen", tag="[Run]", on_select=display.force_clean),
-        ],
+        inputs=inputs,
+        callbacks={
+            "boot_ms": boot_ms,
+            "on_home": lambda: show_home(clean=False),
+            "on_sync": fetch_message,
+            "on_status": show_status,
+            "on_repair_qr": repair_qr,
+            "get_system_info": get_system_info,
+        },
     )
 
     if not wifi_ok:
@@ -295,7 +343,7 @@ def main():
                 state["token"], state["claim_url"] = request_pairing()
                 state["paired"] = False
             if state["paired"]:
-                menu.show()
+                show_home(clean=False)
             else:
                 draw_pairing(display, state["claim_url"])
         except Exception as exc:
@@ -327,8 +375,12 @@ def main():
 
             keys = inputs.poll()
             if keys:
+                state["last_input_ms"] = time.ticks_ms()
                 normalized = ["CENTER" if k == "BOOTSEL" else k for k in keys]
-                if not state["paired"]:
+                if state["screen"] == "sleeping":
+                    state["screen"] = "home"
+                    show_home(clean=False)
+                elif not state["paired"]:
                     if "CENTER" in normalized and wifi_ok and state["token"]:
                         try:
                             state["claim_url"] = refresh_pairing(state["token"])
@@ -337,13 +389,40 @@ def main():
                         except Exception as exc:
                             print("Worker request failed:", exc)
                             display.show_text("Worker error", [str(exc)[:34]])
-                elif menu.visible:
-                    menu.handle_keys(normalized)
+                elif nav.visible:
+                    nav.handle_keys(normalized)
+                    if not nav.visible and state["screen"] == "menu":
+                        state["screen"] = "overlay"
+                elif state["screen"] == "overlay":
+                    if any(k in ("LEFT", "CENTER", "UP", "DOWN") for k in normalized):
+                        if nav.depth > 0:
+                            state["screen"] = "menu"
+                            nav.reshow(clean=True)
+                        else:
+                            show_home(clean=False)
                 else:
-                    if any(k in ("UP", "DOWN", "LEFT") for k in normalized):
-                        menu.show(clean=True)
-                    elif "CENTER" in normalized:
-                        fetch_message()
+                    # Level 0: Home / Message Board
+                    if "CENTER" in normalized:
+                        if state["alert_active"]:
+                            clear_alert_border()
+                        else:
+                            fetch_message()
+                    else:
+                        clear_alert_border()
+                        state["screen"] = "menu"
+                        nav.open(clean=False, reset_cursor=True)
+
+            # Honor Auto Sleep when idle on Home
+            auto_s = ui_state["cfg"].get("auto_sleep_s", 0)
+            if (
+                auto_s > 0
+                and state["paired"]
+                and state["screen"] == "home"
+                and not display.is_busy()
+                and time.ticks_diff(time.ticks_ms(), state["last_input_ms"]) >= auto_s * 1000
+            ):
+                display.sleep()
+                state["screen"] = "sleeping"
 
             display.tick()
 
@@ -354,7 +433,7 @@ def main():
                     pair_state = https_json("GET", "/api/device/pair/status", token=state["token"])
                     if pair_state.get("paired") and not state["paired"]:
                         state["paired"] = True
-                        menu.show(clean=True)
+                        show_home(clean=True)
                     elif not pair_state.get("paired") and time.ticks_diff(now, last_pair_refresh) > 540000:
                         state["claim_url"] = refresh_pairing(state["token"])
                         last_pair_refresh = now
@@ -370,19 +449,25 @@ def main():
                         except Exception as retry_exc:
                             print("Re-pair failed:", retry_exc)
 
+            poll_ms = max(5000, int(ui_state["cfg"].get("poll_s", 5)) * 1000)
             if (
                 wifi_ok
                 and state["token"]
                 and state["paired"]
-                and time.ticks_diff(now, state["last_message_poll"]) > MESSAGE_POLL_INTERVAL_MS
+                and not nav.visible
+                and time.ticks_diff(now, state["last_message_poll"]) > poll_ms
             ):
                 state["last_message_poll"] = now
                 try:
                     print("Message poll started")
                     prev = state["last_message_updated"]
-                    state["last_message_updated"] = poll_display_message(display, state["token"], prev)
+                    state["last_message_updated"] = poll_display_message(
+                        display, state["token"], prev, cache=state["last_msg"]
+                    )
                     if state["last_message_updated"] != prev:
-                        menu.hide()
+                        nav.close()
+                        state["screen"] = "home"
+                        trigger_alert_border()
                 except Exception as exc:
                     print("Message polling failed:", exc)
 
