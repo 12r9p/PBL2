@@ -69,25 +69,34 @@ def packbits_encode(data: bytes) -> bytes:
     return bytes(out)
 
 
-def gray_to_mono_hlsb(gray: bytes, threshold: int = 128, invert: bool = False) -> bytes:
-    """Pack 296x152 8-bit grayscale bytes into 5624-byte MicroPython MONO_HLSB (bit 7 = leftmost, 1 = white)."""
-    out = bytearray(FRAME_BYTES)
-    idx = 0
-    for byte_i in range(FRAME_BYTES):
-        val = 0
-        for bit in range(8):
-            is_white = gray[idx] >= threshold
-            if invert:
-                is_white = not is_white
-            if is_white:
-                val |= (0x80 >> bit)
-            idx += 1
-        out[byte_i] = val
+def gray_to_mono_hlsb(gray: bytes, width: int, height: int, threshold: int = 128, invert: bool = False) -> bytes:
+    """Pack width x height 8-bit grayscale bytes into MicroPython MONO_HLSB (bit 7 = leftmost, 1 = white)."""
+    row_bytes = (width + 7) // 8
+    out = bytearray(row_bytes * height)
+    for y in range(height):
+        src_row = y * width
+        dst_row = y * row_bytes
+        for bx in range(row_bytes):
+            val = 0
+            x0 = bx * 8
+            for bit in range(8):
+                x = x0 + bit
+                if x < width:
+                    is_white = gray[src_row + x] >= threshold
+                    if invert:
+                        is_white = not is_white
+                    if is_white:
+                        val |= (0x80 >> bit)
+                else:
+                    val |= (0x80 >> bit)
+            out[dst_row + bx] = val
     return bytes(out)
 
 
 def encode_video_with_ffmpeg(
     input_path: Path,
+    width: int,
+    height: int,
     fps: int,
     max_seconds: float | None,
     threshold: int,
@@ -100,8 +109,8 @@ def encode_video_with_ffmpeg(
         )
     vf = (
         f"fps={fps},"
-        f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,"
-        f"pad={WIDTH}:{HEIGHT}:(ow-iw)/2:(oh-ih)/2:black,"
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black,"
         "format=gray"
     )
     cmd = [ffmpeg, "-v", "error", "-i", str(input_path)]
@@ -111,13 +120,13 @@ def encode_video_with_ffmpeg(
 
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     assert proc.stdout is not None
-    raw_size = WIDTH * HEIGHT
+    raw_size = width * height
     frames: list[bytes] = []
     while True:
         buf = proc.stdout.read(raw_size)
         if len(buf) < raw_size:
             break
-        mono = gray_to_mono_hlsb(buf, threshold=threshold, invert=invert)
+        mono = gray_to_mono_hlsb(buf, width, height, threshold=threshold, invert=invert)
         frames.append(packbits_encode(mono))
     err = proc.stderr.read().decode("utf-8", errors="replace") if proc.stderr else ""
     proc.wait()
@@ -126,49 +135,51 @@ def encode_video_with_ffmpeg(
     return frames
 
 
-def generate_sample_frames(count: int = 30) -> list[bytes]:
+def generate_sample_frames(width: int, height: int, count: int = 30) -> list[bytes]:
     """Generate a synthetic silhouette test clip (apple + crescent + spinning sweep)."""
     frames: list[bytes] = []
-    cx, cy = WIDTH // 2, HEIGHT // 2
+    cx, cy = width // 2, height // 2
+    scale_f = width / float(WIDTH)
     for f in range(count):
         angle = (f / count) * math.tau
         inv_bg = (f // 10) % 2 == 1
-        gray = bytearray(WIDTH * HEIGHT)
+        gray = bytearray(width * height)
         bg = 255 if inv_bg else 0
         fg = 0 if inv_bg else 255
-        gray[:] = bytes([bg]) * (WIDTH * HEIGHT)
+        gray[:] = bytes([bg]) * (width * height)
 
-        # Sweeping diagonal silhouette beam + orbiting apple circle
-        ax = int(cx + math.cos(angle) * 76)
-        ay = int(cy + math.sin(angle) * 38)
-        r_main = 34 + int(6 * math.sin(angle * 2))
-        for y in range(HEIGHT):
-            row_off = y * WIDTH
+        ax = int(cx + math.cos(angle) * 76 * scale_f)
+        ay = int(cy + math.sin(angle) * 38 * scale_f)
+        r_main = max(8, int((34 + 6 * math.sin(angle * 2)) * scale_f))
+        r_bite = max(4, int(16 * scale_f))
+        r_orb = max(4, int(14 * scale_f))
+        for y in range(height):
+            row_off = y * width
             dy_c = y - cy
             dy_a = y - ay
-            for x in range(WIDTH):
+            for x in range(width):
                 dx_c = x - cx
                 dx_a = x - ax
                 in_apple = (dx_c * dx_c + dy_c * dy_c) <= r_main * r_main
-                in_bite = ((x - (cx + r_main - 6)) ** 2 + (y - (cy - 4)) ** 2) <= 16 * 16
-                in_orb = (dx_a * dx_a + dy_a * dy_a) <= 14 * 14
+                in_bite = ((x - (cx + r_main - int(6 * scale_f))) ** 2 + (y - (cy - int(4 * scale_f))) ** 2) <= r_bite * r_bite
+                in_orb = (dx_a * dx_a + dy_a * dy_a) <= r_orb * r_orb
                 if (in_apple and not in_bite) or in_orb:
                     gray[row_off + x] = fg
-        frames.append(packbits_encode(gray_to_mono_hlsb(bytes(gray))))
+        frames.append(packbits_encode(gray_to_mono_hlsb(bytes(gray), width, height)))
     return frames
 
 
-def write_epv1(out_path: Path, frames: list[bytes], fps: int) -> None:
+def write_epv1(out_path: Path, frames: list[bytes], width: int, height: int, fps: int) -> None:
     if len(frames) > 65535:
         frames = frames[:65535]
     with out_path.open("wb") as fh:
-        fh.write(struct.pack("<4sHHBH", b"EPV1", WIDTH, HEIGHT, max(1, min(30, fps)), len(frames)))
+        fh.write(struct.pack("<4sHHBH", b"EPV1", width, height, max(1, min(30, fps)), len(frames)))
         for payload in frames:
             fh.write(struct.pack("<H", len(payload)))
             fh.write(payload)
     total_kb = out_path.stat().st_size / 1024.0
     avg_b = (sum(len(f) for f in frames) / max(1, len(frames)))
-    print(f"Wrote {out_path} ({len(frames)} frames @ {fps}fps, {total_kb:.1f} KB, avg {avg_b:.0f} B/frame)")
+    print(f"Wrote {out_path} ({width}x{height}, {len(frames)} frames @ {fps}fps, {total_kb:.1f} KB, avg {avg_b:.0f} B/frame)")
 
 
 def find_mpremote() -> tuple[list[str], dict[str, str]]:
@@ -190,7 +201,15 @@ def find_mpremote() -> tuple[list[str], dict[str, str]]:
 
 def copy_to_pico(bin_path: Path) -> None:
     cmd, env = find_mpremote()
-    print(f"Copying {bin_path.name} to Pico (:bad_apple.bin)...", flush=True)
+    # Remove any old bad_apple.bin first so LittleFS does not run out of space during overwrite!
+    subprocess.run(
+        cmd + ["connect", "auto", "exec", "import os\ntry:\n os.remove('bad_apple.bin')\nexcept OSError:\n pass"],
+        cwd=ROOT,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    print(f"Copying {bin_path.name} ({bin_path.stat().st_size / 1024.0:.1f} KB) to Pico (:bad_apple.bin)...", flush=True)
     res = subprocess.run(
         cmd + ["connect", "auto", "fs", "cp", str(bin_path), ":bad_apple.bin"],
         cwd=ROOT,
@@ -206,6 +225,7 @@ def main() -> int:
     parser.add_argument("input", nargs="?", type=Path, help="Input video file (e.g. bad_apple.mp4)")
     parser.add_argument("-o", "--output", type=Path, default=ROOT / "pico" / "bad_apple.bin", help="Output EPV1 file")
     parser.add_argument("--fps", type=int, default=5, help="Target FPS (default: 5, matches Ultra ~0.19s)")
+    parser.add_argument("--scale", type=int, choices=(1, 2), default=2, help="2 = 148x76 (~500KB full clip, default), 1 = 296x152")
     parser.add_argument("--max-seconds", type=float, default=None, help="Optional clip length limit in seconds")
     parser.add_argument("--threshold", type=int, default=128, help="Grayscale B/W threshold 0..255 (default: 128)")
     parser.add_argument("--invert", action="store_true", help="Invert black and white")
@@ -213,13 +233,16 @@ def main() -> int:
     parser.add_argument("--copy", action="store_true", help="Copy generated bad_apple.bin to connected Pico")
     args = parser.parse_args()
 
+    enc_w = WIDTH // args.scale
+    enc_h = HEIGHT // args.scale
+
     if args.sample:
-        frames = generate_sample_frames(count=30)
+        frames = generate_sample_frames(enc_w, enc_h, count=30)
     elif args.input is not None:
         if not args.input.is_file():
             print(f"Input file not found: {args.input}", file=sys.stderr)
             return 1
-        frames = encode_video_with_ffmpeg(args.input, args.fps, args.max_seconds, args.threshold, args.invert)
+        frames = encode_video_with_ffmpeg(args.input, enc_w, enc_h, args.fps, args.max_seconds, args.threshold, args.invert)
     else:
         parser.error("Specify an input video path or --sample")
 
@@ -227,7 +250,7 @@ def main() -> int:
         print("No frames encoded!", file=sys.stderr)
         return 1
 
-    write_epv1(args.output, frames, args.fps)
+    write_epv1(args.output, frames, enc_w, enc_h, args.fps)
     if args.copy:
         copy_to_pico(args.output)
     return 0

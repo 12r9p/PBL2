@@ -1031,6 +1031,57 @@ if micropython is not None:
         return di
 
 
+_NIBBLE_2X = bytes((
+    0x00, 0x03, 0x0C, 0x0F, 0x30, 0x33, 0x3C, 0x3F,
+    0xC0, 0xC3, 0xCC, 0xCF, 0xF0, 0xF3, 0xFC, 0xFF,
+))
+
+_viper_upscale_2x = None
+if micropython is not None:
+    @micropython.viper
+    def _viper_upscale_2x(src: ptr8, dst: ptr8, lut: ptr8):
+        # Upscale 148x76 (19 B/row) -> 296x152 (37 B/row) in ~0.2ms
+        for sy in range(76):
+            srow = sy * 19
+            drow0 = (sy * 2) * 37
+            drow1 = drow0 + 37
+            for bx in range(18):
+                b = src[srow + bx]
+                hi = lut[b >> 4]
+                lo = lut[b & 0x0F]
+                di = bx * 2
+                dst[drow0 + di] = hi
+                dst[drow0 + di + 1] = lo
+                dst[drow1 + di] = hi
+                dst[drow1 + di + 1] = lo
+            last = lut[src[srow + 18] >> 4]
+            dst[drow0 + 36] = last
+            dst[drow1 + 36] = last
+
+
+def _upscale_2x_148x76(src, dst):
+    if _viper_upscale_2x is not None:
+        _viper_upscale_2x(src, dst, _NIBBLE_2X)
+        return
+    lut = _NIBBLE_2X
+    for sy in range(76):
+        srow = sy * 19
+        drow0 = (sy * 2) * 37
+        drow1 = drow0 + 37
+        for bx in range(18):
+            b = src[srow + bx]
+            hi = lut[b >> 4]
+            lo = lut[b & 0x0F]
+            di = bx * 2
+            dst[drow0 + di] = hi
+            dst[drow0 + di + 1] = lo
+            dst[drow1 + di] = hi
+            dst[drow1 + di + 1] = lo
+        last = lut[src[srow + 18] >> 4]
+        dst[drow0 + 36] = last
+        dst[drow1 + 36] = last
+
+
 def _decode_packbits(src, dst):
     """Decode PackBits RLE payload into dst bytearray (Viper-accelerated on Pico)."""
     if _viper_decode_packbits is not None:
@@ -1125,14 +1176,17 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
                 display.show_text("Bad Apple エラー", ["ファイルが壊れています"], footer="◀/決定: 戻る")
                 return
             magic, w, h, fps, frame_count = struct.unpack("<4sHHBH", hdr)
-            if magic != b"EPV1" or w != LANDSCAPE_WIDTH or h != LANDSCAPE_HEIGHT or frame_count == 0:
+            half_res = (w == LANDSCAPE_WIDTH // 2 and h == LANDSCAPE_HEIGHT // 2)
+            full_res = (w == LANDSCAPE_WIDTH and h == LANDSCAPE_HEIGHT)
+            if magic != b"EPV1" or not (full_res or half_res) or frame_count == 0:
                 display.show_text("Bad Apple エラー", ["非対応のフォーマットです"], footer="◀/決定: 戻る")
                 return
 
+            small_buf = bytearray(((w + 7) // 8) * h) if half_res else None
             frame_period_ms = max(1, 1000 // max(1, fps))
             paused = False
             played = 0
-            print("Bad Apple EPV1: {} frames @ {}fps (CENTER:Pause, LEFT:Exit)".format(frame_count, fps))
+            print("Bad Apple EPV1: {}x{}, {} frames @ {}fps (CENTER:Pause, LEFT:Exit)".format(w, h, frame_count, fps))
 
             while True:
                 fh.seek(11)
@@ -1166,7 +1220,11 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
                         break
 
                     t0 = time.ticks_ms()
-                    _decode_packbits(payload, display.black_buf)
+                    if half_res:
+                        _decode_packbits(payload, small_buf)
+                        _upscale_2x_148x76(small_buf, display.black_buf)
+                    else:
+                        _decode_packbits(payload, display.black_buf)
                     display.red.fill(COLOR_WHITE)
                     display.flush(_internal=True)
                     played += 1
