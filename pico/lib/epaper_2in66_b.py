@@ -701,7 +701,8 @@ class EPD_2in66_B:
             self.send_data(_BORDER_CODES["white"])
             self.TurnOnDisplay(_UPDATE_PARTIAL_KEEP_ANALOG if self.keep_analog_in_partial else _UPDATE_PARTIAL_MODE2)
         elif mode == "black":
-            blk_lut = self._build_border_only_lut(34, frame_rate_code=0x4)  # ~0.62s solid black
+            # Keep +15V pulse compact (~270ms @ FR4) so Black rises cleanly without lifting Red!
+            blk_lut = self._build_border_only_lut(15, frame_rate_code=0x4)
             self.set_lut(blk_lut)
             self.send_command(0x3C)
             self.send_data(_BORDER_CODES["black"])

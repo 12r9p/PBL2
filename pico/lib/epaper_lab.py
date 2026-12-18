@@ -39,8 +39,10 @@ from epaper_ui import (
     THEME_DARK,
     THEME_LIGHT,
     ToggleItem,
+    draw_text,
     load_settings,
     save_settings,
+    text_width,
 )
 
 SETTINGS_PATH = "settings.json"
@@ -112,6 +114,14 @@ ACCENT_MAP = {
     "赤+黒": "red",
     "黒のみ": "black",
 }
+
+QUICK_STATUS_PRESETS = (
+    ("在室中", "ただいま在室しています。御用の方はどうぞお入りください。", "white", "[白枠]"),
+    ("授業中", "現在授業中です。終了後に職員室へ戻ります。", "black", "[黒枠]"),
+    ("会議中", "ただいま会議中です。急用の方はメモを残してください。", "black", "[黒枠]"),
+    ("すぐ戻ります", "席を外していますが、まもなく戻ります。", "white", "[白枠]"),
+    ("帰宅済み", "本日の業務は終了しました。また明日お願いします。", "red", "[赤枠]"),
+)
 
 POLISH_STEPS = (0, 1, 2, 3, 4, 5)
 
@@ -733,6 +743,205 @@ def run_speed_benchmark(display):
     display.show_text("描画速度ベンチマーク", lines, footer="左/決定: メニューに戻る")
 
 
+def run_before_after_demo(display):
+    """Visual Before/After comparison demo: 20.0s official full refresh vs custom partial."""
+    _begin_calib_screen(display)
+    fb = display.canvas
+
+    # Draw static header and "Before (Official 20.0s)" full-width bar
+    draw_text(fb, "ビフォー / アフター比較", 8, 5, COLOR_BLACK)
+    fb.hline(6, 21, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
+
+    draw_text(fb, "純正ドライバ (全面20.0秒)", 8, 27, COLOR_BLACK)
+    fb.rect(8, 43, 280, 14, COLOR_BLACK)
+    fb.fill_rect(10, 45, 276, 10, COLOR_BLACK)
+
+    draw_text(fb, "独自部分書き換え (実測中...)", 8, 64, COLOR_BLACK)
+    fb.rect(8, 80, 280, 14, COLOR_BLACK)
+    fb.hline(6, 132, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
+    draw_text(fb, "左/決定: メニューに戻る", 8, 137, COLOR_BLACK)
+    display.flush(_internal=True)
+
+    # Live 5-step partial burst so spectators see the real speed right on screen!
+    samples = []
+    for step in range(1, 6):
+        fb.fill_rect(8, 100, 280, 28, COLOR_WHITE)
+        draw_text(fb, "ライブ更新テスト {}/5".format(step), 8, 102, COLOR_BLACK)
+        # Animated progress blocks on the live strip
+        for b in range(step):
+            fb.fill_rect(180 + b * 20, 102, 14, 12, COLOR_BLACK)
+        t0 = time.ticks_ms()
+        display.flush(rect=(8, 98, 280, 30), _internal=True)
+        dt = max(1, time.ticks_diff(time.ticks_ms(), t0))
+        samples.append(dt)
+
+    avg_ms = sum(samples) // len(samples)
+    speedup = 20000.0 / max(1, avg_ms)
+    bar_w = max(6, min(276, int(276 * avg_ms / 20000)))
+
+    fb.fill_rect(8, 62, 280, 68, COLOR_WHITE)
+    draw_text(
+        fb,
+        "独自波形: {} ({:.0f}倍速!)".format(_fmt_sec(avg_ms), speedup),
+        8,
+        64,
+        COLOR_BLACK,
+    )
+    fb.rect(8, 80, 280, 14, COLOR_BLACK)
+    fb.fill_rect(10, 82, bar_w, 10, COLOR_BLACK)
+    draw_text(
+        fb,
+        "5回平均: {}ms  (純正比 {:.1f}x)".format(avg_ms, speedup),
+        8,
+        102,
+        COLOR_BLACK,
+    )
+    draw_text(fb, "モード: {} / 自動仕上げ:{}回".format(display.epd.speed_preset, display.polish_passes), 8, 117, COLOR_BLACK)
+    display.flush(rect=(6, 62, 284, 68), _internal=True)
+    print("Before/After Demo: avg={}ms ({:.1f}x vs 20.0s)".format(avg_ms, speedup))
+
+
+def run_snake_game(display, inputs=None):
+    """Playable Snake mini-game running on Ultra (~0.19s) A2 partial refresh!"""
+    prev_preset = display.epd.speed_preset
+    prev_polish = display.polish_passes
+    prev_mode = display.mode
+
+    grid_x, grid_y = 6, 24
+    cell = 10
+    cols, rows = 21, 12  # 210 x 120 px playfield
+    side_x = grid_x + cols * cell + 6  # x = 222
+
+    def spawn_food(snake, seed):
+        for offset in range(cols * rows):
+            idx = (seed * 37 + offset * 17 + 11) % (cols * rows)
+            pos = (idx % cols, idx // cols)
+            if pos not in snake:
+                return pos
+        return (0, 0)
+
+    try:
+        display.set_mode(MODE_FAST)
+        display.set_speed_preset("ultra")
+        display.set_polish_passes(0)
+        _begin_calib_screen(display)
+        fb = display.canvas
+
+        best = 0
+        playing = True
+        while playing:
+            snake = [(7, 6), (6, 6), (5, 6)]
+            direction = (1, 0)
+            score = 0
+            seed = time.ticks_ms() & 0xFFFF
+            food = spawn_food(snake, seed)
+
+            # Draw full game frame
+            display.clear_canvas()
+            draw_text(fb, "スネーク (最速0.19s)", 6, 5, COLOR_BLACK)
+            fb.hline(4, 20, LANDSCAPE_WIDTH - 8, COLOR_BLACK)
+            fb.rect(grid_x - 1, grid_y - 1, cols * cell + 2, rows * cell + 2, COLOR_BLACK)
+            draw_text(fb, "得点", side_x, 28, COLOR_BLACK)
+            draw_text(fb, str(score), side_x + 4, 44, COLOR_BLACK)
+            draw_text(fb, "最高", side_x, 66, COLOR_BLACK)
+            draw_text(fb, str(best), side_x + 4, 82, COLOR_BLACK)
+            draw_text(fb, "決定:", side_x, 108, COLOR_BLACK)
+            draw_text(fb, "終了", side_x + 8, 124, COLOR_BLACK)
+            for sx, sy in snake:
+                fb.fill_rect(grid_x + sx * cell + 1, grid_y + sy * cell + 1, cell - 2, cell - 2, COLOR_BLACK)
+            fb.rect(grid_x + food[0] * cell + 2, grid_y + food[1] * cell + 2, cell - 4, cell - 4, COLOR_BLACK)
+            display.flush(_internal=True)
+
+            alive = True
+            steps = 0
+            while alive:
+                if inputs is not None:
+                    keys = inputs.poll()
+                    for k in keys:
+                        if k in ("CENTER", "BOOTSEL"):
+                            return
+                        if k == "UP" and direction != (0, 1):
+                            direction = (0, -1)
+                        elif k == "DOWN" and direction != (0, -1):
+                            direction = (0, 1)
+                        elif k == "LEFT" and direction != (1, 0):
+                            direction = (-1, 0)
+                        elif k == "RIGHT" and direction != (-1, 0):
+                            direction = (1, 0)
+                else:
+                    # Non-interactive simulator verification: run 4 ticks and exit cleanly
+                    if steps >= 4:
+                        return
+
+                hx, hy = snake[0]
+                nx, ny = hx + direction[0], hy + direction[1]
+                if nx < 0 or nx >= cols or ny < 0 or ny >= rows or (nx, ny) in snake[:-1]:
+                    alive = False
+                    break
+
+                snake.insert(0, (nx, ny))
+                ate = (nx, ny) == food
+                tail = None
+                if ate:
+                    score += 1
+                    if score > best:
+                        best = score
+                    seed += 13
+                    food = spawn_food(snake, seed)
+                else:
+                    tail = snake.pop()
+
+                # Minimal dirty-rect update: head + tail (and food/score if eaten)
+                fb.fill_rect(grid_x + nx * cell + 1, grid_y + ny * cell + 1, cell - 2, cell - 2, COLOR_BLACK)
+                min_x = grid_x + nx * cell
+                min_y = grid_y + ny * cell
+                max_x = min_x + cell
+                max_y = min_y + cell
+                if tail is not None:
+                    tx, ty = tail
+                    fb.fill_rect(grid_x + tx * cell, grid_y + ty * cell, cell, cell, COLOR_WHITE)
+                    min_x = min(min_x, grid_x + tx * cell)
+                    min_y = min(min_y, grid_y + ty * cell)
+                    max_x = max(max_x, grid_x + tx * cell + cell)
+                    max_y = max(max_y, grid_y + ty * cell + cell)
+                if ate:
+                    fx, fy = food
+                    fb.rect(grid_x + fx * cell + 2, grid_y + fy * cell + 2, cell - 4, cell - 4, COLOR_BLACK)
+                    fb.fill_rect(side_x, 42, 68, 16, COLOR_WHITE)
+                    draw_text(fb, str(score), side_x + 4, 44, COLOR_BLACK)
+                    fb.fill_rect(side_x, 80, 68, 16, COLOR_WHITE)
+                    draw_text(fb, str(best), side_x + 4, 82, COLOR_BLACK)
+                    display.flush(rect=(grid_x, grid_y, LANDSCAPE_WIDTH - grid_x, rows * cell), _internal=True)
+                else:
+                    display.flush(rect=(min_x, min_y, max_x - min_x, max_y - min_y), _internal=True)
+                steps += 1
+                time.sleep_ms(30)
+
+            # Game Over box
+            bx, by, bw, bh = 32, 46, 164, 62
+            fb.fill_rect(bx, by, bw, bh, COLOR_WHITE)
+            _draw_round_rect(fb, bx, by, bw, bh)
+            draw_text(fb, "ゲームオーバー", bx + 36, by + 8, COLOR_BLACK)
+            draw_text(fb, "得点: {}  最高: {}".format(score, best), bx + 20, by + 26, COLOR_BLACK)
+            draw_text(fb, "決定:再戦 左:戻る", bx + 16, by + 44, COLOR_BLACK)
+            display.flush(rect=(bx, by, bw, bh), _internal=True)
+
+            if inputs is None:
+                return
+            while True:
+                keys = inputs.poll()
+                if any(k == "CENTER" for k in keys):
+                    break
+                if any(k in ("LEFT", "BOOTSEL") for k in keys):
+                    playing = False
+                    break
+                time.sleep_ms(10)
+    finally:
+        display.set_mode(prev_mode)
+        display.set_speed_preset(prev_preset)
+        display.set_polish_passes(prev_polish)
+
+
 def show_system_info_screen(display, cfg, extra_lines=None, boot_ms=0):
     """Display system diagnostics: Wi-Fi/extra info, uptime, free RAM, timing & voltages."""
     up_s = max(0, time.ticks_diff(time.ticks_ms(), boot_ms) // 1000)
@@ -1235,6 +1444,30 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         if inputs is not None and nav_ref[0] is not None:
             nav_ref[0].reshow(clean=True)
 
+    def _apply_quick_status(loc, msg, border_mode):
+        if nav_ref[0] is not None:
+            nav_ref[0].close()
+        if cb.get("on_quick_status"):
+            cb["on_quick_status"](loc, msg, border_mode)
+        else:
+            display.show_teacher_board(loc, msg, clean=False)
+            if border_mode and border_mode != "hiz":
+                display.set_border(border_mode)
+
+    # --- Level 2 (from Root): ワンタッチ在室クイック切替 ---
+    quick_status_menu = Menu(
+        display,
+        title="< 在室クイック切替",
+        items=[
+            ActionItem(
+                loc,
+                tag=tag,
+                on_select=(lambda l=loc, m=msg, b=bdr: _apply_quick_status(l, m, b)),
+            )
+            for loc, msg, bdr, tag in QUICK_STATUS_PRESETS
+        ],
+    )
+
     # --- Level 3A: 画面・かんたん調整 ---
     display_menu = Menu(
         display,
@@ -1283,6 +1516,8 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
             ActionItem("黒レベル調整", tag="[調整]", on_select=lambda: _run_interactive_calib(lambda: run_black_calibration(display, inputs))),
             ActionItem("VCOM調整", tag="[調整]", on_select=lambda: _run_interactive_calib(lambda: run_vcom_calibration(display, inputs, vcom_item))),
             ActionItem("仕上げ回数比較", tag="[比較]", on_select=lambda: _run_interactive_calib(lambda: run_polish_comparison(display, inputs, polish_item))),
+            ActionItem("ビフォーアフター", tag="[デモ]", on_select=lambda: run_before_after_demo(display)),
+            ActionItem("スネークゲーム", tag="[遊]", on_select=lambda: _run_interactive_calib(lambda: run_snake_game(display, inputs))),
             ActionItem("描画速度計測", tag="[計測]", on_select=lambda: run_speed_benchmark(display)),
             ActionItem("残像テスト", tag="[実行]", on_select=lambda: run_ghost_stress(display)),
         ],
@@ -1319,13 +1554,14 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         title="メニュー",
         items=[
             ActionItem("ボードに戻る", tag="[戻る]", on_select=on_back_home),
+            SubmenuItem("在室クイック切替", target=quick_status_menu),
             ActionItem("最新を取得", tag="[更新]", on_select=on_sync),
             ActionItem("端末の状態", tag="[情報]", on_select=on_status),
             SubmenuItem("設定", target=settings_menu),
         ],
     )
 
-    all_menus.extend([root_menu, settings_menu, display_menu, hw_menu, expert_menu, system_menu])
+    all_menus.extend([root_menu, quick_status_menu, settings_menu, display_menu, hw_menu, expert_menu, system_menu])
     nav = MenuNavigator(display, root_menu, on_exit=cb.get("on_home"))
     nav_ref[0] = nav
     apply_loaded_cfg()
@@ -1334,6 +1570,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         "cfg": cfg,
         "menus": {
             "root": root_menu,
+            "quick_status": quick_status_menu,
             "settings": settings_menu,
             "display": display_menu,
             "hw": hw_menu,
@@ -1398,6 +1635,14 @@ def run_lab(display=None, inputs=None):
             display.set_border("red")
             state["alert_active"] = True
 
+    def demo_quick_status(loc, msg, border_mode):
+        state["screen"] = "home"
+        demo_msgs[state["msg_idx"]] = (loc, msg)
+        render_home(clean=False, force_full=False)
+        if border_mode and border_mode != "hiz":
+            display.set_border(border_mode)
+            state["alert_active"] = (border_mode == "red")
+
     def stop_lab():
         running[0] = False
 
@@ -1408,6 +1653,7 @@ def run_lab(display=None, inputs=None):
             "boot_ms": boot_ms,
             "on_home": lambda: render_home(clean=False),
             "on_sync": demo_sync,
+            "on_quick_status": demo_quick_status,
             "on_exit": stop_lab,
             "get_system_info": lambda: ["モード: スタンドアロンデモ", "Wi-Fi: 未接続"],
         },

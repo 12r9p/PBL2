@@ -407,6 +407,17 @@ def main():
             state["screen"] = "overlay"
             display.show_text("再ペアリング失敗", [str(exc)[:34]], footer="左/決定: 戻る")
 
+    def apply_quick_status(loc, msg, border_mode):
+        state["last_msg"]["black"] = None
+        state["last_msg"]["red"] = None
+        state["last_msg"]["location"] = loc
+        state["last_msg"]["text"] = msg
+        state["last_msg"]["updated_at"] = ""
+        show_home(clean=False, force_full=False)
+        if border_mode and border_mode != "hiz":
+            display.set_border(border_mode)
+            state["alert_active"] = (border_mode == "red")
+
     # 1. Load saved settings (rotation, theme, speed, LED, etc.) BEFORE drawing logo
     nav, ui_state = create_product_ui(
         display,
@@ -415,6 +426,7 @@ def main():
             "boot_ms": boot_ms,
             "on_home": lambda: show_home(clean=False),
             "on_sync": fetch_message,
+            "on_quick_status": apply_quick_status,
             "on_status": show_status,
             "on_repair_qr": repair_qr,
             "get_system_info": get_system_info,
