@@ -1,12 +1,11 @@
 # *****************************************************************************
-# * | File        :	  Pico_ePaper-2.66-B.py
-# * | Author      :   Waveshare team
+# * | File        :   Pico_ePaper-2.66-B.py
+# * | Author      :   Waveshare team (extended for SSD1680 B/W partial refresh)
 # * | Function    :   Electronic paper driver
 # * | Info        :
 # *----------------
-# * | This version:   V1.0
-# * | Date        :   2021-05-14
-# # | Info        :   python demo
+# * | This version:   V2.0
+# * | Date        :   2026-12-18
 # -----------------------------------------------------------------------------
 # Permission is hereby granted, free of charge, to any person obtaining a copy
 # of this software and associated documnetation files (the "Software"), to deal
@@ -31,7 +30,7 @@ from machine import Pin, SPI
 import framebuf
 import utime
 
-# Display resolution
+# Display resolution (SSD1680, 2.66-inch 3-color B/W/R panel)
 EPD_WIDTH       = 152
 EPD_HEIGHT      = 296
 
@@ -40,44 +39,268 @@ DC_PIN          = 8
 CS_PIN          = 9
 BUSY_PIN        = 13
 
-WF_PARTIAL_2IN66 =[
-0x00,0x40,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-0x00,0x00,0x80,0x80,0x00,0x00,0x00,0x00,0x00,0x00,
-0x00,0x00,0x00,0x00,0x40,0x40,0x00,0x00,0x00,0x00,
-0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x80,0x00,0x00,
-0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-0x0A,0x00,0x00,0x00,0x00,0x00,0x02,0x01,0x00,0x00,
-0x00,0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x00,0x00,
-0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00,
-0x00,0x00,0x00,0x00,0x22,0x22,0x22,0x22,0x22,0x22,
-0x00,0x00,0x00,0x22,0x17,0x41,0xB0,0x32,0x36,
-]
+# SSD1680 Display Update Control 2 (0x22) option bytes:
+#   Bit7: Enable clock, Bit6: Enable analog, Bit5: Load temp, Bit4: Load OTP LUT,
+#   Bit3: Display Mode 2, Bit2: Display start, Bit1: Disable analog, Bit0: Disable clock
+_UPDATE_FULL_OTP        = 0xF7  # Clock+Analog ON, Load temp+OTP Mode 1, Display, Power OFF
+_UPDATE_PREPARE_ANALOG  = 0xC0  # Clock+Analog ON only (no display activation)
+_UPDATE_PARTIAL_MODE2   = 0x0F  # Display Mode 2 using loaded 0x32 LUT, then Power OFF
+
+# SSD1680 Display Option (0x37) for Display Mode 2 + RAM Ping-Pong enable (byte 5 bit 6)
+_DISPLAY_OPTION_PARTIAL = bytes((0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x00, 0x00))
+
+
+# Preset timings for 3-color (BWR) SSD1680 partial refresh waveforms:
+#   (shake_frames, shake_pairs, reset_frames, white_frames, black_frames,
+#    finish_black, keep_black, keep_white, group0_fr, main_fr)
+#   Hardware polarity verified on Waveshare Pico-ePaper-2.66-B:
+#     VSL  (-15V, code 10) drives WHITE (pushes black & red pigments down)
+#     VSH1 (+15V, code 01) drives BLACK (faster than heavy red pigment)
+#   SSD1680 FR[n] (3-bit): 0 = slowest (~10Hz), 1 = ~20Hz, 2 = ~30Hz, ..., 6 = ~100Hz, 7 = fastest.
+#   - Group 0 (FR=6 ~100Hz): ultra-fast +/- shake loosens stuck B/W particles
+#     while heavy red particles cannot follow.
+#   - Group 1 (FR=4 ~55Hz): white reset pulse (VSL) sinks red pigment.
+#   - Group 2 (FR=4 ~55Hz): RIGHT-ALIGNED drive so white erase & black drive
+#     finish together.
+#   - Group 3 (FR=4 ~55Hz): isolated post-drive black sharpening (finish_black on
+#     LUT2, tiny keep_black on LUT0) paired with keep_white (VSL on LUT1/LUT3) so
+#     white background self-cleans faint black traces on every update.
+PARTIAL_PROFILES = {
+    "clean":  (5, 2, 10, 42, 22, 7, 2, 4, 0x6, 0x4),  # crisp black & bright white (~1.35s)
+    "turbo":  (4, 1,  6, 26, 16, 6, 2, 3, 0x6, 0x4),  # sub-second ~0.9s fast UI response
+    "fast":   (4, 2,  8, 32, 18, 6, 2, 4, 0x6, 0x4),  # ~1.05s balanced fast
+    "deep":   (6, 2, 14, 56, 24, 8, 3, 5, 0x6, 0x4),  # strongest erase (~1.8s)
+    "simple": (0, 0,  0, 40, 22, 6, 0, 3, 0x4, 0x4),  # single-pulse + white clean
+}
+
+
+def build_partial_lut(swap_polarity=False, profile="clean",
+                      shake_frames=None, shake_pairs=None,
+                      reset_frames=None, white_frames=None, black_frames=None,
+                      finish_black=None, keep_black=None, keep_white=None,
+                      frames=None, repeats=None, frame_rate_code=None,
+                      vgh=0x17, vsh1=0x41, vsh2=0xB0, vsl=0x32, vcom=0x36):
+    """Build a 159-byte SSD1680 differential B/W partial LUT tuned for 3-color panels.
+
+    RAM 0x24 polarity matches SSD1680 / EPD_2in66b.c: 1 = white, 0 = black.
+    In Display Mode 2, SSD1680 selects LUT0..LUT3 from (OLD=0x26, NEW=0x24):
+      LUT0 (0->0, black->black): VSS during main drive, tiny VSH1 edge-hold at end
+      LUT1 (0->1, black->white): shake -> white reset (VSL) -> long white drive (VSL) + guard
+      LUT2 (1->0, white->black): shake -> white reset (VSL) -> right-aligned VSH1 + finish VSH1
+      LUT3 (1->1, white->white): VSS during main drive, short VSL self-clean pulse at end
+      LUT4 (VCOM):               DCVCOM (0x00)
+    VSH2 (code 11, red-pigment voltage) is never used during partial updates.
+    """
+    preset = PARTIAL_PROFILES.get(profile, PARTIAL_PROFILES["clean"])
+    s_frames = preset[0] if shake_frames is None else max(0, int(shake_frames))
+    s_pairs = preset[1] if shake_pairs is None else max(0, int(shake_pairs))
+    r_frames = preset[2] if reset_frames is None else max(0, int(reset_frames))
+    w_frames = preset[3] if white_frames is None else max(0, int(white_frames))
+    b_frames = preset[4] if black_frames is None else max(0, int(black_frames))
+    fb_frames = preset[5] if finish_black is None else max(0, int(finish_black))
+    kb_frames = preset[6] if keep_black is None else max(0, int(keep_black))
+    kw_frames = preset[7] if keep_white is None else max(0, int(keep_white))
+    g0_fr = preset[8]
+    main_fr = preset[9] if frame_rate_code is None else (frame_rate_code & 0x0F)
+    main_fr_byte = ((main_fr & 0x0F) << 4) | (main_fr & 0x0F)
+
+    # Backward compatibility when caller explicitly passes legacy frames/repeats.
+    if frames is not None or repeats is not None:
+        legacy_total = max(1, (16 if frames is None else int(frames)) * ((2 if repeats is None else int(repeats)) + 1))
+        if white_frames is None:
+            w_frames = legacy_total
+        if black_frames is None:
+            b_frames = max(8, legacy_total // 2) if profile != "simple" else legacy_total
+
+    # 2-bit voltage codes: 00 = VSS, 01 = VSH1 (+15V, black), 10 = VSL (-15V, white)
+    c_white = 0x01 if swap_polarity else 0x02
+    c_black = 0x02 if swap_polarity else 0x01
+
+    def pack_phases(a=0, b=0, c=0, d=0):
+        return ((a & 3) << 6) | ((b & 3) << 4) | ((c & 3) << 2) | (d & 3)
+
+    lut = bytearray(159)
+
+    def set_group(group, l1_byte, l2_byte, tp_a=0, tp_b=0, sr_ab=0, tp_c=0, tp_d=0, sr_cd=0, rp=0,
+                  l0_byte=0x00, l3_byte=0x00):
+        lut[0 + group] = l0_byte   # LUT0 (0->0: black -> black)
+        lut[12 + group] = l1_byte  # LUT1 (0->1: black -> white)
+        lut[24 + group] = l2_byte  # LUT2 (1->0: white -> black)
+        lut[36 + group] = l3_byte  # LUT3 (1->1: white -> white)
+        base = 60 + group * 7
+        lut[base + 0] = tp_a & 0xFF
+        lut[base + 1] = tp_b & 0xFF
+        lut[base + 2] = sr_ab & 0xFF
+        lut[base + 3] = tp_c & 0xFF
+        lut[base + 4] = tp_d & 0xFF
+        lut[base + 5] = sr_cd & 0xFF
+        lut[base + 6] = rp & 0xFF
+
+    # Group 0: high-frequency bipolar shake to break particle sticking without moving red.
+    if s_frames > 0 and s_pairs > 0:
+        set_group(
+            0,
+            pack_phases(c_black, c_white),
+            pack_phases(c_white, c_black),
+            tp_a=s_frames,
+            tp_b=s_frames,
+            sr_ab=max(0, s_pairs - 1),
+        )
+
+    # Group 1: white-reset pulse for BOTH transitions so red pigment settles to the bottom.
+    if r_frames > 0:
+        set_group(
+            1,
+            pack_phases(c_white),
+            pack_phases(c_white),
+            tp_a=min(255, r_frames),
+        )
+
+    # Group 2: RIGHT-ALIGNED main drive so white erase finishes at the same instant as black
+    # drive (eliminates trailing -15V white field that previously washed out 1px black text).
+    if b_frames <= w_frames:
+        set_group(
+            2,
+            pack_phases(c_white, c_white),
+            pack_phases(0, c_black),
+            tp_a=min(255, w_frames - b_frames),
+            tp_b=min(255, b_frames),
+        )
+    else:
+        set_group(
+            2,
+            pack_phases(0, c_white),
+            pack_phases(c_black, c_black),
+            tp_a=min(255, b_frames - w_frames),
+            tp_b=min(255, w_frames),
+        )
+
+    # Group 3: post-drive black sharpening + white background self-cleaning,
+    # followed by a 2-frame VSS discharge/settle phase.
+    #   Phase A (min(kw, fb)): VSL on LUT1 & LUT3 (white guard + self-clean) + VSH1 on LUT2 (+ LUT0 if kb)
+    #   Phase B (remaining):   finish remaining black/white pulses
+    #   Phase C (2f):          VSS discharge
+    max_fin = max(fb_frames, kb_frames, kw_frames)
+    if max_fin > 0:
+        # Build up to 3 sorted duration cutpoints (A, B, C) and VSS in Phase D
+        cuts = sorted(set(v for v in (fb_frames, kb_frames, kw_frames) if v > 0))
+        while len(cuts) < 3:
+            cuts.append(cuts[-1])
+        t0, t1, t2 = cuts[0], cuts[1] - cuts[0], cuts[2] - cuts[1]
+        l0_a = c_black if kb_frames >= cuts[0] else 0
+        l0_b = c_black if t1 > 0 and kb_frames >= cuts[1] else 0
+        l0_c = c_black if t2 > 0 and kb_frames >= cuts[2] else 0
+        l1_a = c_white if kw_frames >= cuts[0] else 0
+        l1_b = c_white if t1 > 0 and kw_frames >= cuts[1] else 0
+        l1_c = c_white if t2 > 0 and kw_frames >= cuts[2] else 0
+        l2_a = c_black if fb_frames >= cuts[0] else 0
+        l2_b = c_black if t1 > 0 and fb_frames >= cuts[1] else 0
+        l2_c = c_black if t2 > 0 and fb_frames >= cuts[2] else 0
+        l3_a = l1_a
+        l3_b = l1_b
+        l3_c = l1_c
+        set_group(
+            3,
+            pack_phases(l1_a, l1_b, l1_c, 0),
+            pack_phases(l2_a, l2_b, l2_c, 0),
+            tp_a=min(255, t0),
+            tp_b=min(255, t1),
+            tp_c=min(255, t2),
+            tp_d=2,
+            l0_byte=pack_phases(l0_a, l0_b, l0_c, 0),
+            l3_byte=pack_phases(l3_a, l3_b, l3_c, 0),
+        )
+    else:
+        set_group(3, 0x00, 0x00, tp_a=2)
+
+    # Frame rate codes FR[0..11]: Group 0 fast (g0_fr), others main_fr.
+    for i in range(144, 150):
+        lut[i] = main_fr_byte
+    if s_frames > 0 and s_pairs > 0:
+        lut[144] = ((g0_fr & 0x0F) << 4) | (main_fr & 0x0F)
+
+    # Trailing 6 register bytes (NOT sent to 0x32; sent to 0x3F, 0x03, 0x04, 0x2C)
+    lut[153] = 0x22             # 0x3F EOPT
+    lut[154] = vgh & 0xFF       # 0x03 Gate driving voltage (VGH)
+    lut[155] = vsh1 & 0xFF      # 0x04 Source voltage VSH1 (+15V)
+    lut[156] = vsh2 & 0xFF      # 0x04 Source voltage VSH2 (unused in partial LUT)
+    lut[157] = vsl & 0xFF       # 0x04 Source voltage VSL (-15V)
+    lut[158] = vcom & 0xFF      # 0x2C VCOM register
+    return bytes(lut)
+
+
+WF_PARTIAL_2IN66 = build_partial_lut()
+
 
 class EPD_2in66_B:
-    def __init__(self):
+    def __init__(self, partial_swap_polarity=False, partial_profile="clean",
+                 partial_frames=None, partial_repeats=None):
         self.reset_pin = Pin(RST_PIN, Pin.OUT)
 
         self.busy_pin = Pin(BUSY_PIN, Pin.IN, Pin.PULL_UP)
         self.cs_pin = Pin(CS_PIN, Pin.OUT)
         self.width = EPD_WIDTH
         self.height = EPD_HEIGHT
-        self.lut = WF_PARTIAL_2IN66
+        self.partial_swap_polarity = partial_swap_polarity
+        self.partial_profile = partial_profile
+        self.lut = build_partial_lut(
+            swap_polarity=partial_swap_polarity,
+            profile=partial_profile,
+            frames=partial_frames,
+            repeats=partial_repeats,
+        )
 
         self.spi = SPI(1)
         self.spi.init(baudrate=4000_000)
         self.dc_pin = Pin(DC_PIN, Pin.OUT)
 
-        self.buffer_black = bytearray(self.height * self.width // 8)
-        self.buffer_red = bytearray(self.height * self.width // 8)
+        frame_bytes = self.height * self.width // 8
+        self.buffer_black = bytearray(frame_bytes)
+        self.buffer_red = bytearray(frame_bytes)
         self.imageblack = framebuf.FrameBuffer(self.buffer_black, self.width, self.height, framebuf.MONO_HLSB)
         self.imagered = framebuf.FrameBuffer(self.buffer_red, self.width, self.height, framebuf.MONO_HLSB)
+        self.imageblack.fill(0xff)
+        self.imagered.fill(0xff)
+
+        # Tracks the B/W frame currently visible on the panel (framebuf polarity: 1=white, 0=black).
+        self._displayed_black = bytearray(b'\xff' * frame_bytes)
+        self._last_partial_rect = None
+        self._has_full_frame = False
+        self.partial_mode = False
+        self.partial_update_count = 0
+        self.partial_full_refresh_limit = 5
+        self.red_plane_visible = False
         self.init()
+
+    def set_partial_waveform(self, swap_polarity=False, profile="clean",
+                             shake_frames=None, shake_pairs=None,
+                             reset_frames=None, white_frames=None, black_frames=None,
+                             finish_black=None, keep_black=None, keep_white=None,
+                             frames=None, repeats=None, frame_rate_code=None,
+                             vgh=0x17, vsh1=0x41, vsh2=0xB0, vsl=0x32, vcom=0x36):
+        """Rebuild the partial LUT at runtime (handy for bench tuning on real hardware)."""
+        self.partial_swap_polarity = swap_polarity
+        self.partial_profile = profile
+        self.lut = build_partial_lut(
+            swap_polarity=swap_polarity,
+            profile=profile,
+            shake_frames=shake_frames,
+            shake_pairs=shake_pairs,
+            reset_frames=reset_frames,
+            white_frames=white_frames,
+            black_frames=black_frames,
+            finish_black=finish_black,
+            keep_black=keep_black,
+            keep_white=keep_white,
+            frames=frames,
+            repeats=repeats,
+            frame_rate_code=frame_rate_code,
+            vgh=vgh,
+            vsh1=vsh1,
+            vsh2=vsh2,
+            vsl=vsl,
+            vcom=vcom,
+        )
 
     def digital_write(self, pin, value):
         pin.value(value)
@@ -94,7 +317,7 @@ class EPD_2in66_B:
     def module_exit(self):
         self.digital_write(self.reset_pin, 0)
 
-    # Hardware reset
+    # Hardware reset (full)
     def reset(self):
         self.digital_write(self.reset_pin, 1)
         self.delay_ms(50)
@@ -103,6 +326,12 @@ class EPD_2in66_B:
         self.digital_write(self.reset_pin, 1)
         self.delay_ms(50)
 
+    # Short hardware reset pulse used before partial refresh (preserves controller SRAM)
+    def _reset_pulse(self):
+        self.digital_write(self.reset_pin, 0)
+        utime.sleep_ms(1)
+        self.digital_write(self.reset_pin, 1)
+        utime.sleep_ms(2)
 
     def send_command(self, command):
         self.digital_write(self.dc_pin, 0)
@@ -119,101 +348,265 @@ class EPD_2in66_B:
     def send_data1(self, buf):
         self.digital_write(self.dc_pin, 1)
         self.digital_write(self.cs_pin, 0)
-        self.spi.write(bytearray(buf))
+        self.spi.write(buf if isinstance(buf, (bytes, bytearray, memoryview)) else bytearray(buf))
         self.digital_write(self.cs_pin, 1)
 
     def SetWindow(self, x_start, y_start, x_end, y_end):
         self.send_command(0x44)
-        self.send_data((x_start>>3) & 0x1f)
-        self.send_data((x_end>>3) & 0x1f)
+        self.send_data((x_start >> 3) & 0x1f)
+        self.send_data((x_end >> 3) & 0x1f)
 
         self.send_command(0x45)
-        self.send_data(y_start&0xff)
-        self.send_data((y_start&0x100)>>8)
-        self.send_data((y_end&0xff))
-        self.send_data((y_end&0x100)>>8)
+        self.send_data(y_start & 0xff)
+        self.send_data((y_start & 0x100) >> 8)
+        self.send_data(y_end & 0xff)
+        self.send_data((y_end & 0x100) >> 8)
 
     def SetCursor(self, x_start, y_start):
         self.send_command(0x4E)
         self.send_data(x_start & 0x1f)
 
-        self.send_command(0x4f)
-        self.send_data(y_start&0xff)
-        self.send_data((y_start&0x100)>>8)
+        self.send_command(0x4F)
+        self.send_data(y_start & 0xff)
+        self.send_data((y_start & 0x100) >> 8)
 
-    def ReadBusy(self):
-        print('e-Paper busy')
-        utime.sleep_ms(50)
-        while(self.busy_pin.value() == 1):      # 0: idle, 1: busy
-            utime.sleep_ms(10)
-        print('e-Paper busy release')
-        utime.sleep_ms(50)
+    def ReadBusy(self, timeout_ms=30000):
+        utime.sleep_ms(2)
+        start = utime.ticks_ms()
+        while self.busy_pin.value() == 1:      # 0: idle, 1: busy
+            if utime.ticks_diff(utime.ticks_ms(), start) > timeout_ms:
+                raise RuntimeError('e-Paper busy timeout')
+            utime.sleep_ms(5)
+        utime.sleep_ms(2)
 
-    def TurnOnDisplay(self):
+    def TurnOnDisplay(self, option=_UPDATE_FULL_OTP):
+        self.send_command(0x22)
+        self.send_data(option)
         self.send_command(0x20)
         self.ReadBusy()
 
-    def init(self):
-        print('init')
-        self.reset()
+    def set_lut(self, lut):
+        """Program SSD1680 153-byte LUT (0x32) plus voltage & option registers."""
+        self.send_command(0x32)
+        self.send_data1(lut[:153])
         self.ReadBusy()
-        self.send_command(0x12)
-        self.ReadBusy()#waiting for the electronic paper IC to release the idle signal
 
-        self.send_command(0x11)
+        self.send_command(0x3F)  # EOPT
+        self.send_data(lut[153])
+        self.send_command(0x03)  # Gate driving voltage (VGH)
+        self.send_data(lut[154])
+        self.send_command(0x04)  # Source driving voltage (VSH1, VSH2, VSL)
+        self.send_data(lut[155])
+        self.send_data(lut[156])
+        self.send_data(lut[157])
+        self.send_command(0x2C)  # VCOM
+        self.send_data(lut[158])
+
+    def _configure_panel_geometry(self):
+        self.send_command(0x01)  # Driver Output Control: MUX = height - 1
+        self.send_data((self.height - 1) & 0xFF)
+        self.send_data(((self.height - 1) >> 8) & 0x01)
+        self.send_data(0x00)
+
+        self.send_command(0x11)  # Data Entry Mode: X+, Y+
         self.send_data(0x03)
 
-        self.SetWindow(0, 0, self.width-1, self.height-1)
+        self.send_command(0x21)  # Display Update Control 1: Normal RAM, Source S8..S167
+        self.send_data(0x00)
+        self.send_data(0x80)
 
-        self.send_command(0x21)    #resolution setting
-        self.send_data (0x00)
-        self.send_data (0x80)
+        self.send_command(0x18)  # Internal temperature sensor
+        self.send_data(0x80)
 
+    def _write_plane(self, command, source, x0, y0, x1, y1, invert=False):
+        bytes_per_row = self.width // 8
+        start_byte = x0 // 8
+        row_bytes = (x1 - x0) // 8
+        self.SetWindow(x0, y0, x1 - 1, y1 - 1)
+        self.SetCursor(start_byte, y0)
+        self.send_command(command)
 
-        self.SetCursor(0,0)
+        if start_byte == 0 and row_bytes == bytes_per_row and y0 == 0 and y1 == self.height:
+            if not invert:
+                self.send_data1(source)
+                return
+            payload = bytearray(len(source))
+            for idx, value in enumerate(source):
+                payload[idx] = (~value) & 0xFF
+            self.send_data1(payload)
+            return
+
+        payload = bytearray((y1 - y0) * row_bytes)
+        out_index = 0
+        if not invert:
+            for row in range(y0, y1):
+                offset = row * bytes_per_row + start_byte
+                payload[out_index:out_index + row_bytes] = source[offset:offset + row_bytes]
+                out_index += row_bytes
+        else:
+            for row in range(y0, y1):
+                offset = row * bytes_per_row + start_byte
+                for column in range(row_bytes):
+                    payload[out_index] = (~source[offset + column]) & 0xFF
+                    out_index += 1
+        self.send_data1(payload)
+
+    def _prepare_partial_controller(self):
+        """Wake controller analog rails and load the custom partial LUT without drawing."""
+        self._reset_pulse()
+        self.ReadBusy()
+        self._configure_panel_geometry()
+        self.set_lut(self.lut)
+
+        self.send_command(0x37)
+        self.send_data1(_DISPLAY_OPTION_PARTIAL)
+
+        self.send_command(0x3C)  # Border waveform: floating (Hi-Z) to stop border flicker
+        self.send_data(0x80)
+
+        # Enable clock + analog ONLY (0xC0); do not trigger a display refresh here.
+        self.TurnOnDisplay(_UPDATE_PREPARE_ANALOG)
+
+    def init(self):
+        print('init')
+        self.partial_mode = False
+        self.partial_update_count = 0
+        self._last_partial_rect = None
+        self.reset()
+        self.ReadBusy()
+        self.send_command(0x12)  # SWRESET
         self.ReadBusy()
 
+        self._configure_panel_geometry()
+        self.SetWindow(0, 0, self.width - 1, self.height - 1)
+        self.SetCursor(0, 0)
+        self.ReadBusy()
+
+    def init_partial(self):
+        """Enter SSD1680 Display Mode 2 and synchronize 0x26 (OLD) and 0x24 (NEW) RAM."""
+        self.partial_mode = False
+        self.partial_update_count = 0
+        self._last_partial_rect = None
+        self._prepare_partial_controller()
+
+        # Sync both RAM banks to the currently visible B/W image (1=white, 0=black)
+        # so pixels outside any partial window see OLD == NEW (LUT0/LUT3 -> 0V).
+        self._write_plane(0x26, self._displayed_black, 0, 0, self.width, self.height, invert=False)
+        self._write_plane(0x24, self._displayed_black, 0, 0, self.width, self.height, invert=False)
+        self.partial_mode = True
+
+    def display_partial(self, x, y, width, height):
+        """Refresh a rectangular black/white area in physical panel coordinates.
+
+        Uses SSD1680 Display Mode 2 with a custom B/W-only differential LUT.
+        Coordinates are clipped to the panel and X is expanded to byte boundaries.
+        """
+        if not self._has_full_frame:
+            # SSD1680 requires an initial full refresh to establish a clean baseline.
+            self.display()
+            return
+
+        x0 = max(0, (x // 8) * 8)
+        y0 = max(0, y)
+        x1 = min(self.width, ((x + width + 7) // 8) * 8)
+        y1 = min(self.height, y + height)
+        if x0 >= x1 or y0 >= y1:
+            return
+
+        if not self.partial_mode:
+            self.init_partial()
+        else:
+            self._prepare_partial_controller()
+            # While the controller clock is active (after 0xC0), ensure the previous
+            # partial window has OLD == NEW == _displayed_black so it is never re-driven.
+            if self._last_partial_rect is not None:
+                px0, py0, px1, py1 = self._last_partial_rect
+                self._write_plane(0x26, self._displayed_black, px0, py0, px1, py1, invert=False)
+                self._write_plane(0x24, self._displayed_black, px0, py0, px1, py1, invert=False)
+
+        # Explicitly populate OLD (0x26) and NEW (0x24) for the target window so the
+        # differential transition is deterministic regardless of Ping-Pong bank state.
+        self._write_plane(0x26, self._displayed_black, x0, y0, x1, y1, invert=False)
+        self._write_plane(0x24, self.buffer_black, x0, y0, x1, y1, invert=False)
+
+        # Execute Display Mode 2 with our 0x32 LUT, then disable analog & clock.
+        self.TurnOnDisplay(_UPDATE_PARTIAL_MODE2)
+
+        # Record the updated baseline locally; controller RAM sync for this window runs
+        # at the start of the next partial update while the clock is guaranteed ON.
+        bytes_per_row = self.width // 8
+        start_byte = x0 // 8
+        row_bytes = (x1 - x0) // 8
+        for row in range(y0, y1):
+            offset = row * bytes_per_row + start_byte
+            self._displayed_black[offset:offset + row_bytes] = self.buffer_black[offset:offset + row_bytes]
+        self._last_partial_rect = (x0, y0, x1, y1)
+
+        self.partial_update_count += 1
+        if self.partial_full_refresh_limit and self.partial_update_count >= self.partial_full_refresh_limit:
+            self.display()
+
+    def display_fast(self):
+        """Refresh the black/white frame with the fast partial waveform.
+
+        This updates the whole panel using B/W pulses only. If red was on the
+        panel or no full baseline exists yet, run a single full refresh instead.
+        """
+        if self.red_plane_visible or not self._has_full_frame:
+            self.display()
+            return
+        self.display_partial(0, 0, self.width, self.height)
 
     def display(self):
-        high = self.height
-        if( self.width % 8 == 0) :
-            wide =  self.width // 8
-        else :
-            wide =  self.width // 8 + 1
+        if self.partial_mode:
+            self.init()
 
-        self.send_command(0x24)
-        for j in range(0, high):
-            for i in range(0, wide):
-                self.send_data((~self.buffer_black[i + j * wide]) & 0xff)
+        # 0x24 B/W RAM: 1 = white, 0 = black (no inversion).
+        self._write_plane(0x24, self.buffer_black, 0, 0, self.width, self.height, invert=False)
 
-        self.send_command(0x26)
-        for j in range(0, high):
-            for i in range(0, wide):
-                self.send_data((~self.buffer_red[i + j * wide]) & 0xff)
+        # 0x26 Red RAM: 1 = red, 0 = no red (inverted from framebuf where 0x00 = red, 0xFF = white).
+        red_plane_visible = False
+        for value in self.buffer_red:
+            if value != 0xff:
+                red_plane_visible = True
+                break
+        self._write_plane(0x26, self.buffer_red, 0, 0, self.width, self.height, invert=True)
 
-        self.TurnOnDisplay()
-
+        self.TurnOnDisplay(_UPDATE_FULL_OTP)
+        self._displayed_black[:] = self.buffer_black
+        self._has_full_frame = True
+        self.red_plane_visible = red_plane_visible
 
     def Clear(self, colorblack, colorred):
-        high = self.height
-        if( self.width % 8 == 0) :
-            wide =  self.width // 8
-        else :
-            wide =  self.width // 8 + 1
+        if self.partial_mode:
+            self.init()
+
+        frame_bytes = self.height * (self.width // 8)
+        self.SetWindow(0, 0, self.width - 1, self.height - 1)
+        self.SetCursor(0, 0)
 
         self.send_command(0x24)
-        self.send_data1([colorblack] * high * wide)
+        self.send_data1(bytes([colorblack & 0xff]) * frame_bytes)
 
         self.send_command(0x26)
-        self.send_data1([(~colorred) & 0xff] * high * wide)
+        self.send_data1(bytes([(~colorred) & 0xff]) * frame_bytes)
 
-        self.TurnOnDisplay()
+        self.TurnOnDisplay(_UPDATE_FULL_OTP)
+        fill_black = colorblack & 0xff
+        fill_red = colorred & 0xff
+        for i in range(frame_bytes):
+            self.buffer_black[i] = fill_black
+            self.buffer_red[i] = fill_red
+            self._displayed_black[i] = fill_black
+        self._has_full_frame = True
+        self.red_plane_visible = fill_red != 0xff
 
     def sleep(self):
-        self.send_command(0X10) # deep sleep
+        self.send_command(0x10)  # deep sleep
         self.send_data(0x01)
 
-if __name__=='__main__':
+
+if __name__ == '__main__':
     epd = EPD_2in66_B()
     epd.Clear(0xff, 0xff)
 
@@ -226,20 +619,17 @@ if __name__=='__main__':
     epd.display()
     epd.delay_ms(2000)
 
-    epd.imagered.vline(10, 90, 40, 0x00)
-    epd.imagered.vline(90, 90, 40, 0x00)
-    epd.imageblack.hline(10, 90, 80, 0x00)
-    epd.imageblack.hline(10, 130, 80, 0x00)
-    epd.imagered.line(10, 90, 90, 130, 0x00)
-    epd.imageblack.line(90, 90, 10, 130, 0x00)
+    epd.imagered.fill(0xff)
+    epd.imageblack.fill(0xff)
+    epd.imageblack.text("Partial test", 0, 10, 0x00)
     epd.display()
-    epd.delay_ms(2000)
+    epd.delay_ms(1000)
 
-    epd.imageblack.rect(10, 150, 40, 40, 0x00)
-    epd.imagered.fill_rect(60, 150, 40, 40, 0x00)
-    epd.display()
-    epd.delay_ms(2000)
-
+    for count in range(4):
+        epd.imageblack.fill_rect(0, 40, 120, 24, 0xff)
+        epd.imageblack.text("Count: " + str(count), 0, 48, 0x00)
+        epd.display_partial(0, 40, 120, 24)
+        epd.delay_ms(500)
 
     epd.Clear(0xff, 0xff)
     epd.delay_ms(2000)

@@ -24,8 +24,8 @@ def waveform_phases(lut: bytes) -> tuple[list[dict], float]:
         if len(table) != 7:
             return [], 1.2
         frame_rate_code = (lut[144 + group // 2] >> (4 if group % 2 == 0 else 0)) & 0x07
-        # SSD1680 exposes 25–200 Hz. FR is a 3-bit divisor selection.
-        frame_hz = 200.0 / (frame_rate_code + 1)
+        # SSD1680 FR[n] (3-bit): 0 is slowest (~10Hz), 7 is fastest (~120Hz).
+        frame_hz = (10.0, 20.0, 30.0, 42.0, 55.0, 75.0, 100.0, 125.0)[frame_rate_code]
         tp_a, tp_b, sr_ab, tp_c, tp_d, sr_cd, repeat = table
         repeat += 1
         for phase_name, frames, state_repeats in (
@@ -59,11 +59,11 @@ class SSD1680:
     def __init__(self, emit_frame, take_commands):
         self.emit_frame = emit_frame
         self.take_commands = take_commands
-        # Controller RAM stores the bytes that arrive over SPI. The firmware inverts
-        # the frame-buffer bytes before transmission (white=0, black/red=1).
-        self.ram_black = bytearray(FRAME_BYTES)
+        # Controller RAM stores the bytes that arrive over SPI matching SSD1680 polarity:
+        # 0x24 B/W RAM: 1 = white, 0 = black; 0x26 Red RAM: 1 = red, 0 = no red.
+        self.ram_black = bytearray(b"\xff" * FRAME_BYTES)
         self.ram_red = bytearray(FRAME_BYTES)
-        self.visible_black = bytearray(FRAME_BYTES)
+        self.visible_black = bytearray(b"\xff" * FRAME_BYTES)
         self.visible_red = bytearray(FRAME_BYTES)
         self.reset()
 
@@ -97,6 +97,8 @@ class SSD1680:
         if self.command == 0x12:
             self.reset()
             self.command = 0x12
+        elif self.command == 0x32:
+            self.partial_lut.clear()
         elif self.command == 0x24:
             self.write_plane = "black"
             self._begin_write()
@@ -162,11 +164,20 @@ class SSD1680:
         return len(payload)
 
     def _activate(self):
+        # Bit 2 (0x04) of Display Update Control 2 (0x22) starts the display sequence.
+        # Sequences such as 0xC0 (clock + analog power-up only) do not refresh the panel.
+        if not (self.update_control & 0x04):
+            return
         if not self.dirty_planes:
             return
         x0, y0, x1, y1 = self._window()
         region = [x0 * 8, y0, min(WIDTH, (x1 + 1) * 8) - x0 * 8, y1 - y0 + 1]
-        fast = len(self.partial_lut) >= 150
+        # Display Mode 2 (bit 3) using the custom 0x32 LUT (bit 4 == 0, no OTP reload).
+        fast = (
+            not (self.update_control & 0x10)
+            and bool(self.update_control & 0x08)
+            and len(self.partial_lut) >= 150
+        )
         if fast:
             phases, duration = waveform_phases(bytes(self.partial_lut))
         else:
@@ -174,11 +185,15 @@ class SSD1680:
             region = [0, 0, WIDTH, HEIGHT]
 
         new_black = bytearray(self.ram_black)
-        new_red = bytearray(self.ram_red)
+        # In Display Mode 2, RAM 0x26 holds the previous B/W baseline rather than red pigment.
+        new_red = bytearray(self.visible_red) if fast else bytearray(self.ram_red)
         old_black, old_red = self.visible_black, self.visible_red
         self.pending_visible = (new_black, new_red)
         self.busy_until = time.monotonic() + duration
         mode = "fast" if fast else "full"
+        # Convert SSD1680 B/W RAM (1=white, 0=black) to UI ink mask (1=ink, 0=paper).
+        ink_new = bytes((~b) & 0xFF for b in new_black)
+        ink_old = bytes((~b) & 0xFF for b in old_black)
         self.emit_frame({
             "type": "frame",
             "mode": mode,
@@ -188,9 +203,9 @@ class SSD1680:
             "height": HEIGHT,
             "duration_ms": round(duration * 1000),
             "phases": phases,
-            "black": base64.b64encode(new_black).decode("ascii"),
+            "black": base64.b64encode(ink_new).decode("ascii"),
             "red": base64.b64encode(new_red).decode("ascii"),
-            "old_black": base64.b64encode(old_black).decode("ascii"),
+            "old_black": base64.b64encode(ink_old).decode("ascii"),
             "old_red": base64.b64encode(old_red).decode("ascii"),
             "commands": self.take_commands(),
         })
