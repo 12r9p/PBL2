@@ -1163,7 +1163,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
             return
         display.show_text(
             "再起動しています...",
-            ["状態を保存して再起動します", "教員メッセージボード"],
+            ["状態を保存して再起動します", "教員the room"],
             footer="しばらくお待ちください",
         )
         display.wait_idle()
@@ -1363,7 +1363,6 @@ def run_lab(display=None, inputs=None):
         display.show_teacher_board(
             loc,
             msg,
-            footer="決定:更新  矢印:メニュー",
             force_full=force_full,
             clean=clean,
         )

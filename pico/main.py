@@ -222,7 +222,6 @@ def poll_display_message(display, token, last_updated_at, cache=None):
             location,
             text,
             updated_at=updated_at,
-            footer="決定:更新  矢印:メニュー",
             clean=True,
         )
     try:
@@ -275,29 +274,26 @@ def main():
                 msg["location"],
                 msg["text"],
                 updated_at=msg["updated_at"],
-                footer="決定:更新  矢印:メニュー",
                 force_full=force_full,
                 clean=clean,
             )
         elif not state["wifi_ok"]:
             if not config.WIFI_SSID:
-                offline_msg = "pico/.env にWi-Fi設定を記入して書き込んでください。オフラインでも設定メニューを操作できます。"
+                offline_msg = "pico/.env にWi-Fi設定を記入してください。"
             else:
-                offline_msg = "Wi-Fiに接続できていません。接続を待機しています（オフラインでもメニュー操作できます）。"
+                offline_msg = "Wi-Fiに接続できていません。接続を待機しています。"
             display.show_teacher_board(
                 "Wi-Fi未接続",
                 offline_msg,
-                footer="決定:再確認  矢印:メニュー",
                 force_full=force_full,
                 clean=clean,
             )
         elif not state["paired"] and state["claim_url"]:
             draw_pairing(display, state["claim_url"])
         else:
-            display.show_text(
-                "端末接続済み",
-                ["pbl.s-t.work から", "現在地・伝言を登録できます", "決定: 最新を取得"],
-                footer="矢印キー: メニューを開く",
+            display.show_teacher_board(
+                "接続済み",
+                "pbl.s-t.work から現在地とメッセージを登録してください。",
                 force_full=force_full,
                 clean=clean,
             )
@@ -428,8 +424,8 @@ def main():
     # 2. Kick off non-blocking Wi-Fi association in background, then show boot logo immediately
     state["wlan"] = start_wifi_async()
     display.show_boot_logo(
-        title="教員メッセージボード",
-        subtitle="Pico e-Paper Cloud",
+        title="教員the room",
+        subtitle="Teacher Location Board",
         status="起動しています...",
         fast_boot=True,
     )

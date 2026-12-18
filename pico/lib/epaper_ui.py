@@ -250,26 +250,28 @@ def save_settings(data, path="settings.json"):
 # Mixed Japanese (12x12 bitmap) + ASCII (8x8 framebuf) text rendering
 # ---------------------------------------------------------------------------
 
-def text_width(text):
+def text_width(text, scale=1):
     """Return pixel width of a mixed ASCII (8px) / Japanese (12px) string."""
+    s = max(1, int(scale))
     w = 0
     for ch in str(text):
         if ord(ch) < 0x80:
-            w += 8
+            w += 8 * s
         elif jp_font is not None:
-            w += jp_font.FONT_W
+            w += jp_font.FONT_W * s
         else:
-            w += 8
+            w += 8 * s
     return w
 
 
-def clip_text(text, max_px):
+def clip_text(text, max_px, scale=1):
     """Clip a mixed ASCII/Japanese string so its pixel width fits within max_px."""
+    sc = max(1, int(scale))
     s = str(text)
     w = 0
     out = []
     for ch in s:
-        cw = 8 if (ord(ch) < 0x80 or jp_font is None) else jp_font.FONT_W
+        cw = (8 if (ord(ch) < 0x80 or jp_font is None) else jp_font.FONT_W) * sc
         if w + cw > max_px:
             break
         out.append(ch)
@@ -277,8 +279,9 @@ def clip_text(text, max_px):
     return "".join(out)
 
 
-def wrap_text(text, max_px, max_lines=3):
+def wrap_text(text, max_px, max_lines=3, scale=1):
     """Wrap mixed ASCII/Japanese text into lines fitting within max_px."""
+    sc = max(1, int(scale))
     lines = []
     for para in str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         if not para:
@@ -288,7 +291,7 @@ def wrap_text(text, max_px, max_lines=3):
         cur = []
         w = 0
         for ch in para:
-            cw = 8 if (ord(ch) < 0x80 or jp_font is None) else jp_font.FONT_W
+            cw = (8 if (ord(ch) < 0x80 or jp_font is None) else jp_font.FONT_W) * sc
             if cur and w + cw > max_px:
                 lines.append("".join(cur))
                 if len(lines) >= max_lines:
@@ -305,19 +308,37 @@ def wrap_text(text, max_px, max_lines=3):
     return lines or [""]
 
 
-def draw_text(fb, text, x, y, color=COLOR_BLACK):
-    """Draw mixed Japanese (12x12) and ASCII (8x8, baseline-aligned at y+2) text."""
+def _draw_ascii_scaled(fb, text, x, y, color, scale):
+    """Draw 8x8 framebuf ASCII string scaled by integer factor (e.g. scale=2 -> 16x16)."""
+    if not text:
+        return
+    w = len(text) * 8
+    tmp_buf = bytearray(((w + 7) // 8) * 8)
+    tmp_fb = framebuf.FrameBuffer(tmp_buf, w, 8, framebuf.MONO_HLSB)
+    tmp_fb.fill(0)
+    tmp_fb.text(text, 0, 0, 1)
+    for ry in range(8):
+        for rx in range(w):
+            if tmp_fb.pixel(rx, ry):
+                fb.fill_rect(x + rx * scale, y + ry * scale, scale, scale, color)
+
+
+def draw_text(fb, text, x, y, color=COLOR_BLACK, scale=1):
+    """Draw mixed Japanese (12x12) and ASCII (8x8, baseline-aligned) text at 1x or 2x scale."""
     s = str(text)
     if not s:
         return
-    # Fast path for pure ASCII strings
+    sc = max(1, int(scale))
     has_non_ascii = False
     for ch in s:
         if ord(ch) >= 0x80:
             has_non_ascii = True
             break
     if not has_non_ascii or jp_font is None:
-        fb.text(s, x, y + 2, color)
+        if sc == 1:
+            fb.text(s, x, y + 2, color)
+        else:
+            _draw_ascii_scaled(fb, s, x, y + 2 * sc, color, sc)
         return
 
     cx = x
@@ -330,7 +351,11 @@ def draw_text(fb, text, x, y, color=COLOR_BLACK):
 
     def flush_ascii():
         if ascii_run:
-            fb.text("".join(ascii_run), ascii_x, y + 2, color)
+            run_s = "".join(ascii_run)
+            if sc == 1:
+                fb.text(run_s, ascii_x, y + 2, color)
+            else:
+                _draw_ascii_scaled(fb, run_s, ascii_x, y + 2 * sc, color, sc)
             ascii_run[:] = []
 
     for ch in s:
@@ -338,7 +363,7 @@ def draw_text(fb, text, x, y, color=COLOR_BLACK):
             if not ascii_run:
                 ascii_x = cx
             ascii_run.append(ch)
-            cx += 8
+            cx += 8 * sc
         else:
             flush_ascii()
             off = get_off(ch)
@@ -347,14 +372,20 @@ def draw_text(fb, text, x, y, color=COLOR_BLACK):
                     bits = (data[off] << 8) | data[off + 1]
                     off += 2
                     if bits:
-                        ry = y + row
+                        ry = y + row * sc
                         for col in range(fw):
                             if bits & (0x8000 >> col):
-                                fb.pixel(cx + col, ry, color)
-                cx += fw
+                                if sc == 1:
+                                    fb.pixel(cx + col, ry, color)
+                                else:
+                                    fb.fill_rect(cx + col * sc, ry, sc, sc, color)
+                cx += fw * sc
             else:
-                fb.text("?", cx, y + 2, color)
-                cx += 8
+                if sc == 1:
+                    fb.text("?", cx, y + 2, color)
+                else:
+                    _draw_ascii_scaled(fb, "?", cx, y + 2 * sc, color, sc)
+                cx += 8 * sc
     flush_ascii()
 
 
@@ -762,8 +793,8 @@ class Display:
 
     def show_boot_logo(
         self,
-        title="教員メッセージボード",
-        subtitle="Pico e-Paper Cloud",
+        title="教員the room",
+        subtitle="Teacher Location Board",
         status="起動しています...",
         fast_boot=True,
     ):
@@ -824,32 +855,31 @@ class Display:
         force_full=False,
         clean=False,
     ):
-        """Render the Teacher Location / Message Board layout matching src/index.ts."""
+        """Render the 教員the room layout (2x large location, clean message, no instructions)."""
         self.clear_canvas()
         fb = self.canvas
         title_plane = self.red if (self.mode == MODE_QUALITY or force_full) else fb
-        draw_text(title_plane, "教員案内", 8, 5, COLOR_BLACK)
-        right_tag = "TEACHER BOARD"
+        draw_text(title_plane, "教員the room", 8, 4, COLOR_BLACK)
         if updated_at and len(str(updated_at)) >= 16 and "T" in str(updated_at):
-            right_tag = str(updated_at)[11:16] + " UTC"
-        draw_text(fb, right_tag, self.width - 8 - text_width(right_tag), 5, COLOR_BLACK)
-        fb.hline(6, 21, self.width - 12, COLOR_BLACK)
+            right_tag = str(updated_at)[11:16]
+            draw_text(fb, right_tag, self.width - 8 - text_width(right_tag), 4, COLOR_BLACK)
+        fb.hline(6, 20, self.width - 12, COLOR_BLACK)
 
-        # Location section (現在地)
+        # Location section (現在地 — 2x large 24px font!)
         loc_str = str(location or "").strip() or "場所未設定"
-        fb.rect(8, 27, 46, 16, COLOR_BLACK)
-        draw_text(fb, "現在地", 13, 29, COLOR_BLACK)
-        draw_text(fb, clip_text(loc_str, self.width - 70), 62, 29, COLOR_BLACK)
+        draw_text(fb, "現在地", 8, 24, COLOR_BLACK)
+        loc_scale = 2 if text_width(loc_str, scale=2) <= (self.width - 16) else 1
+        loc_y = 38 if loc_scale == 2 else 44
+        draw_text(fb, clip_text(loc_str, self.width - 16, scale=loc_scale), 8, loc_y, COLOR_BLACK, scale=loc_scale)
         for dx in range(6, self.width - 6, 3):
-            fb.pixel(dx, 48, COLOR_BLACK)
+            fb.pixel(dx, 67, COLOR_BLACK)
 
-        # Message section (教員からのメッセージ)
+        # Message section (no redundant label or footer instructions)
         msg_str = str(message or "").strip() or "メッセージ未登録"
-        draw_text(fb, "教員からのメッセージ", 8, 53, COLOR_BLACK)
         max_lines = 3 if footer else 4
         wrapped = wrap_text(msg_str, self.width - 16, max_lines=max_lines)
         for idx, line in enumerate(wrapped):
-            draw_text(fb, line, 8, 72 + idx * 19, COLOR_BLACK)
+            draw_text(fb, line, 8, 74 + idx * 19, COLOR_BLACK)
 
         if footer:
             fb.hline(6, 132, self.width - 12, COLOR_BLACK)
