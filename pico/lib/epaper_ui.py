@@ -182,7 +182,7 @@ class Display:
         mode=MODE_FAST,
         theme=THEME_LIGHT,
         white_start=True,
-        full_refresh_every=15,
+        full_refresh_every=0,
         keep_analog=True,
         idle_power_off_ms=3000,
         auto_polish=True,

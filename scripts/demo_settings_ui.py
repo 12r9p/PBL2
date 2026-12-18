@@ -886,8 +886,8 @@ def main() -> int:
     parser.add_argument(
         "--full-every",
         type=int,
-        default=15,
-        help="automatic full-refresh interval during partial updates (0 disables; default: 15)",
+        default=0,
+        help="automatic full-refresh interval during partial updates (0 disables; default: 0)",
     )
     parser.add_argument(
         "--no-copy",
