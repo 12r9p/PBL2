@@ -1198,13 +1198,13 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
         )
 
     # 3 clean zero-idle-voltage (kb=0, kw=0) video LUTs (UP/DOWN cycles during playback!):
-    #   0: ULTRA (default, ~192ms / 5.2fps) - crispest silhouette, zero static flicker
-    #   1: FAST  (~136ms / 7.4fps)          - faster motion, zero static flicker
-    #   2: TURBO (~112ms / 8.9fps)          - lightest gray-priority speed mode
+    #   0: 8FPS  (default, 112ms / 8.9fps) - crisp contrast + true 8fps, zero static flicker
+    #   1: ULTRA (128ms / 7.8fps)          - deepest silhouette contrast (~8fps)
+    #   2: 11FPS (88ms  / 11.4fps)         - ultra-fast light-stroke speed mode
     video_modes = (
+        ("8FPS",  _mk_video_lut(12, 9, 0, 0)),
         ("ULTRA", _mk_video_lut(14, 10, 0, 0)),
-        ("FAST",  _mk_video_lut(10, 7, 0, 0)),
-        ("TURBO", _mk_video_lut(8, 6, 0, 0)),
+        ("11FPS", _mk_video_lut(9, 6, 0, 0)),
     )
     mode_idx = 0
 
