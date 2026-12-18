@@ -1082,6 +1082,25 @@ def _upscale_2x_148x76(src, dst):
         dst[drow1 + 36] = last
 
 
+_viper_xor_inplace = None
+if micropython is not None:
+    @micropython.viper
+    def _viper_xor_inplace(dst: ptr8, delta: ptr8, n: int):
+        i = 0
+        while i < n:
+            dst[i] = dst[i] ^ delta[i]
+            i += 1
+
+
+def _xor_inplace(dst, delta):
+    n = len(dst)
+    if _viper_xor_inplace is not None:
+        _viper_xor_inplace(dst, delta, n)
+        return
+    for i in range(n):
+        dst[i] ^= delta[i]
+
+
 def _decode_packbits(src, dst):
     """Decode PackBits RLE payload into dst bytearray (Viper-accelerated on Pico)."""
     if _viper_decode_packbits is not None:
@@ -1152,7 +1171,7 @@ def _run_bad_apple_builtin_preview(display, inputs):
 
 
 def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
-    """Stream and play EPV1 RLE Bad Apple!! with dedicated 8.3fps anti-red self-cleaning LUT."""
+    """Stream EPV1/EPV2 Bad Apple!! at ~10fps (gray-priority A2) with live ▲/▼ speed toggle."""
     epd = display.epd
     prev_preset = epd.speed_preset
     prev_polish = display.polish_passes
@@ -1160,26 +1179,34 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
     prev_adapt = epd.adaptive_partial
     prev_lut = epd.lut
 
-    # Dedicated video LUT (~160ms @ FR7 = 6.3fps):
-    # - black=11f (~88ms) + keep_black=2f (~16ms): deep black & scrubs white outlines inside black
-    # - white=15f (~120ms) + keep_white=4f (~32ms): strong white erase scrubs black outlines
-    #   inside white & maintains strong negative DC bias (19f W vs 13f B) against red creep!
-    video_lut = build_partial_lut(
-        swap_polarity=epd.partial_swap_polarity,
-        shake_frames=0,
-        reset_frames=0,
-        white_frames=15,
-        black_frames=11,
-        finish_black=0,
-        keep_black=2,
-        keep_white=4,
-        frame_rate_code=0x7,
-        vgh=epd.vgh,
-        vsh1=epd.vsh1,
-        vsh2=epd.vsh2,
-        vsl=epd.vsl,
-        vcom=epd.vcom,
+    def _mk_video_lut(wf, bf, kb, kw):
+        return build_partial_lut(
+            swap_polarity=epd.partial_swap_polarity,
+            shake_frames=0,
+            reset_frames=0,
+            white_frames=wf,
+            black_frames=bf,
+            finish_black=0,
+            keep_black=kb,
+            keep_white=kw,
+            frame_rate_code=0x7,
+            vgh=epd.vgh,
+            vsh1=epd.vsh1,
+            vsh2=epd.vsh2,
+            vsl=epd.vsl,
+            vcom=epd.vcom,
+        )
+
+    # 3 live-switchable video LUTs (UP/DOWN cycles during playback!):
+    #   0: 10FPS Gray-Priority (~96ms)  - shallow gray stroke, fast & smooth, anti-red bias
+    #   1: 12FPS Max-Speed     (~80ms)  - lightest gray, highest framerate (~12.5fps)
+    #   2:  6FPS High-Contrast (~168ms) - deeper black & stronger white scrub
+    video_modes = (
+        ("10FPS", _mk_video_lut(8, 6, 1, 2)),
+        ("12FPS", _mk_video_lut(6, 5, 1, 1)),
+        ("6FPS",  _mk_video_lut(15, 11, 2, 4)),
     )
+    mode_idx = 0
 
     try:
         display.set_mode(MODE_FAST)
@@ -1191,7 +1218,7 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
         except OSError:
             print("Bad Apple: {} not found, playing built-in preview.".format(path))
             epd.adaptive_partial = False
-            epd.lut = video_lut
+            epd.lut = video_modes[mode_idx][1]
             epd._loaded_lut = None
             _run_bad_apple_builtin_preview(display, inputs)
             return
@@ -1202,34 +1229,43 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
                 display.show_text("Bad Apple エラー", ["ファイルが壊れています"], footer="◀/決定: 戻る")
                 return
             magic, w, h, fps, frame_count = struct.unpack("<4sHHBH", hdr)
+            is_delta = (magic == b"EPV2")
             half_res = (w == LANDSCAPE_WIDTH // 2 and h == LANDSCAPE_HEIGHT // 2)
             full_res = (w == LANDSCAPE_WIDTH and h == LANDSCAPE_HEIGHT)
-            if magic != b"EPV1" or not (full_res or half_res) or frame_count == 0:
+            if magic not in (b"EPV1", b"EPV2") or not (full_res or half_res) or frame_count == 0:
                 display.show_text("Bad Apple エラー", ["非対応のフォーマットです"], footer="◀/決定: 戻る")
                 return
 
             epd.adaptive_partial = False
-            epd.lut = video_lut
+            epd.lut = video_modes[mode_idx][1]
             epd._loaded_lut = None
 
-            small_buf = bytearray(((w + 7) // 8) * h) if half_res else None
+            raw_bytes = ((w + 7) // 8) * h
+            small_buf = bytearray(raw_bytes) if half_res else None
+            delta_buf = bytearray(raw_bytes) if is_delta else None
             full_rect = (0, 0, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT)
             frame_period_ms = max(1, 1000 // max(1, fps))
             paused = False
             played = 0
-            print("Bad Apple EPV1: {}x{}, {} frames @ {}fps (Video LUT ~120ms, CENTER:Pause, LEFT:Exit)".format(
-                w, h, frame_count, fps
+            print("Bad Apple {}: {}x{}, {} frames @ {}fps (Mode={}, UP/DOWN:Speed, CTR:Pause, LEFT:Exit)".format(
+                magic.decode(), w, h, frame_count, fps, video_modes[mode_idx][0]
             ))
 
             while True:
                 fh.seek(11)
                 last_kick_ms = time.ticks_ms()
-                for _ in range(frame_count):
+                for f_idx in range(frame_count):
                     if inputs is not None:
                         keys = inputs.poll()
                         if any(k in ("LEFT", "BOOTSEL") for k in keys):
                             epd.finish_partial(wait=True)
                             return
+                        if "UP" in keys or "DOWN" in keys:
+                            epd.finish_partial(wait=True)
+                            mode_idx = (mode_idx + (1 if "DOWN" in keys else -1)) % len(video_modes)
+                            epd.lut = video_modes[mode_idx][1]
+                            epd._loaded_lut = None
+                            print("Bad Apple LUT ->", video_modes[mode_idx][0])
                         if "CENTER" in keys:
                             epd.finish_partial(wait=True)
                             paused = not paused
@@ -1244,11 +1280,11 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
                                 break
                             time.sleep_ms(20)
                     else:
-                        if played >= 5:
+                        if played >= 6:
                             epd.finish_partial(wait=True)
                             return
 
-                    # 1. Read & decode NEXT frame while SSD1680 is still busy with PREVIOUS frame!
+                    # 1. Read & decode NEXT frame while SSD1680 is busy with PREVIOUS frame!
                     len_bytes = fh.read(2)
                     if len(len_bytes) < 2:
                         break
@@ -1258,10 +1294,18 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
                         break
 
                     if half_res:
-                        _decode_packbits(payload, small_buf)
+                        if is_delta and f_idx > 0:
+                            _decode_packbits(payload, delta_buf)
+                            _xor_inplace(small_buf, delta_buf)
+                        else:
+                            _decode_packbits(payload, small_buf)
                         _upscale_2x_148x76(small_buf, display.black_buf)
                     else:
-                        _decode_packbits(payload, display.black_buf)
+                        if is_delta and f_idx > 0:
+                            _decode_packbits(payload, delta_buf)
+                            _xor_inplace(display.black_buf, delta_buf)
+                        else:
+                            _decode_packbits(payload, display.black_buf)
 
                     # 2. Wait for previous partial refresh to finish (plus FPS pacing if ahead)
                     epd.finish_partial(wait=True)
