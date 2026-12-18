@@ -70,10 +70,10 @@ FR_MAP = {
 }
 
 BORDER_MAP = {
-    "Hi-Z (0s)": "hiz",
-    "白 1.0s":   "white",
-    "黒 1.2s":   "black",
-    "赤 2.2s":   "red",
+    "Hi-Z": "hiz",
+    "白":   "white",
+    "黒":   "black",
+    "赤":   "red",
 }
 
 SPEED_MAP = {
@@ -99,10 +99,10 @@ AUTO_SLEEP_MAP = {
 }
 
 HOME_CLEAN_MAP = {
-    "1分 (20s)": 60,
-    "3分 (20s)": 180,
-    "5分 (20s)": 300,
-    "OFF":       0,
+    "1分":  60,
+    "3分":  180,
+    "5分":  300,
+    "OFF":  0,
 }
 
 ROTATION_MAP = {
@@ -571,28 +571,31 @@ def run_vcom_calibration(display, inputs=None, vcom_item=None):
 
 
 def run_polish_comparison(display, inputs=None, polish_item=None):
-    """3-column comparison (0 / 1 / 2-Pass Polish); Enter directly applies chosen pass count."""
+    """6-column comparison (0..5-Pass Polish); Enter directly applies chosen pass count (0..5)."""
     _begin_calib_screen(display)
     epd = display.epd
     fb = display.canvas
-    col_w = 96
+    col_w = 48
     margin = 4
     cols = [
-        ("0-PASS", 0),
-        ("1-PASS", 1),
-        ("2-PASS", 2),
+        ("0x", 0),
+        ("1x", 1),
+        ("2x", 2),
+        ("3x", 3),
+        ("4x", 4),
+        ("5x", 5),
     ]
     prev_max = epd.polish_max_passes
     try:
-        epd.polish_max_passes = 2
+        epd.polish_max_passes = 5
         for i, (label, _) in enumerate(cols):
             x0 = margin + i * col_w
             fb.fill_rect(x0, 0, col_w, LANDSCAPE_HEIGHT, COLOR_WHITE)
             if i > 0:
                 fb.vline(x0, 0, LANDSCAPE_HEIGHT, COLOR_BLACK)
-            fb.text(label, x0 + 18, 6, COLOR_BLACK)
-            fb.hline(x0 + 4, 17, col_w - 8, COLOR_BLACK)
-            fb.fill_rect(x0 + 8, 24, col_w - 16, 26, COLOR_BLACK)
+            fb.text(label, x0 + 16, 6, COLOR_BLACK)
+            fb.hline(x0 + 3, 17, col_w - 6, COLOR_BLACK)
+            fb.fill_rect(x0 + 5, 24, col_w - 10, 26, COLOR_BLACK)
         display._sync_black((0, 0, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT))
         epd.display_partial(0, 0, epd.width, epd.height)
         if epd._unpolished_rect is not None:
@@ -603,13 +606,12 @@ def run_polish_comparison(display, inputs=None, polish_item=None):
 
         for i, (label, passes) in enumerate(cols):
             x0 = margin + i * col_w
-            fb.fill_rect(x0 + 8, 24, col_w - 16, 26, COLOR_WHITE)
-            _draw_round_rect(fb, x0 + 6, 26, col_w - 12, 20)
-            fb.text("Erased", x0 + 22, 32, COLOR_BLACK)
-            fb.text("AaBb1234", x0 + 14, 58, COLOR_BLACK)
-            _draw_mini_qr(fb, x0 + 12, 74, size=24)
-            fb.fill_rect(x0 + 44, 74, 42, 24, COLOR_BLACK)
-            fb.text("BLK", x0 + 53, 82, COLOR_WHITE)
+            fb.fill_rect(x0 + 5, 24, col_w - 10, 26, COLOR_WHITE)
+            _draw_round_rect(fb, x0 + 4, 26, col_w - 8, 20)
+            fb.text("OK", x0 + 16, 32, COLOR_BLACK)
+            fb.text("Aa12", x0 + 8, 56, COLOR_BLACK)
+            _draw_mini_qr(fb, x0 + 12, 70, size=24)
+            fb.fill_rect(x0 + 6, 98, col_w - 12, 12, COLOR_BLACK)
 
             display._sync_black((x0, 0, col_w, LANDSCAPE_HEIGHT))
             px, py, pw, ph = _phys_rect(display, x0, 0, col_w, LANDSCAPE_HEIGHT)
@@ -618,15 +620,10 @@ def run_polish_comparison(display, inputs=None, polish_item=None):
             t_main = time.ticks_diff(time.ticks_ms(), t0)
 
             t_pol = 0
-            if passes >= 1:
-                time.sleep_ms(200)
+            for p_num in range(1, passes + 1):
+                time.sleep_ms(40 if p_num == 1 else 60)
                 tp = time.ticks_ms()
-                epd.polish(pass_num=1)
-                t_pol += time.ticks_diff(time.ticks_ms(), tp)
-            if passes >= 2:
-                time.sleep_ms(300)
-                tp = time.ticks_ms()
-                epd.polish(pass_num=2)
+                epd.polish(pass_num=p_num)
                 t_pol += time.ticks_diff(time.ticks_ms(), tp)
 
             if epd._unpolished_rect is not None:
@@ -635,10 +632,9 @@ def run_polish_comparison(display, inputs=None, polish_item=None):
                 epd._unpolished_rect = None
                 epd._polish_stage = 0
 
-            fb.text("{}ms".format(t_main), x0 + 14, 106, COLOR_BLACK)
-            fb.text("+{}ms".format(t_pol), x0 + 14, 118, COLOR_BLACK)
-            display._sync_black((x0, 102, col_w, 28))
-            px, py, pw, ph = _phys_rect(display, x0, 102, col_w, 28)
+            fb.text("+{}m".format(t_pol), x0 + 4, 116, COLOR_BLACK)
+            display._sync_black((x0, 112, col_w, 18))
+            px, py, pw, ph = _phys_rect(display, x0, 112, col_w, 18)
             epd.display_partial(px, py, pw, ph)
             if epd._unpolished_rect is not None:
                 ux0, uy0, ux1, uy1 = epd._unpolished_rect
@@ -651,7 +647,7 @@ def run_polish_comparison(display, inputs=None, polish_item=None):
         epd._polish_stage = 0
 
     chosen = _pick_calibration_choice(
-        display, inputs, ["P0", "P1", "P2"], initial_idx=min(2, display.polish_passes),
+        display, inputs, ["P0", "P1", "P2", "P3", "P4", "P5"], initial_idx=min(5, display.polish_passes),
         band_w=col_w, margin=margin, title="Polish Calib",
     )
     if chosen is not None:
@@ -836,7 +832,7 @@ def run_before_after_demo(display, inputs=None):
     while True:
         keys = inputs.poll()
         for k in keys:
-            if k in ("LEFT", "LONG_LEFT", "BOOTSEL"):
+            if k in ("LEFT", "BOOTSEL"):
                 return
             if k == "UP":
                 cursor = (cursor - 1) % len(demo_items)
@@ -1036,7 +1032,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         cfg = load_app_config(settings_path)
     cb = callbacks or {}
     boot_ms = cb.get("boot_ms", time.ticks_ms())
-    all_menus = []
+    timing_menus = []
     nav_ref = [None]
 
     def sync_timing_display():
@@ -1049,7 +1045,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
             footer = "{} +仕上{}:{} 左:戻".format(_fmt_sec(act_ms), pol_n, _fmt_sec(pol_ms))
         else:
             footer = "{} (仕上OFF) 左:戻".format(_fmt_sec(act_ms))
-        for m in all_menus:
+        for m in timing_menus:
             m.footer = footer
         print("[Timing] active={}ms ({}) | polish={}x ({}ms / {})".format(
             act_ms, _fmt_sec(act_ms), pol_n, pol_ms, _fmt_sec(pol_ms)
@@ -1209,8 +1205,8 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
     )
     home_clean_item = ChoiceItem(
         "ホーム自動清書",
-        ["1分 (20s)", "3分 (20s)", "5分 (20s)", "OFF"],
-        value=_key_for_value(HOME_CLEAN_MAP, cfg.get("home_full_clean_s", 60), "1分 (20s)"),
+        ["1分", "3分", "5分", "OFF"],
+        value=_key_for_value(HOME_CLEAN_MAP, cfg.get("home_full_clean_s", 60), "1分"),
         on_change=on_home_clean,
     )
     keep_warm_item = ToggleItem("高速待機", value=cfg.get("keep_warm", True), on_change=on_keep_warm)
@@ -1260,7 +1256,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         value=_key_for_value(FR_MAP, cfg.get("fr_code", None), "自動"),
         on_change=on_fr,
     )
-    border_item = ChoiceItem("外枠の色", list(BORDER_MAP.keys()), value="Hi-Z (0s)", on_change=on_border)
+    border_item = ChoiceItem("外枠の色", list(BORDER_MAP.keys()), value="Hi-Z", on_change=on_border)
     theme_item = ChoiceItem(
         "テーマ",
         ["ライト", "ダーク"],
@@ -1268,12 +1264,12 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         on_change=on_theme,
     )
 
-    # 初心者向けかんたん調整（各選択肢に表示時間への影響を秒表示）
+    # 初心者向けかんたん調整（更新時間に影響する項目だけ秒表示）
     easy_dark_item = ChoiceItem("黒を濃く", ["標準 (+0s)", "+1 (+0.05s)", "+2 (+0.10s)"], index=int(cfg.get("easy_dark", 0)))
     easy_white_item = ChoiceItem("白を白く", ["標準 (+0s)", "+1 (+0.16s)", "+2 (+0.32s)"], index=int(cfg.get("easy_white", 0)))
     easy_blk_ghost_item = ChoiceItem("黒の残像対策", ["標準 (+0s)", "強 +0.25s", "最大 +0.50s"], index=int(cfg.get("easy_blk_ghost", 0)))
     easy_wht_ghost_item = ChoiceItem("白の残像対策", ["標準 (+0s)", "強 +0.02s", "最大 +0.04s"], index=int(cfg.get("easy_wht_ghost", 0)))
-    easy_refresh_item = ChoiceItem("自動リフレッシュ", ["手動", "10回 (3.6s)", "5回 (3.6s)", "強 (3.6s)"], index=int(cfg.get("easy_refresh", 0)))
+    easy_refresh_item = ChoiceItem("自動リフレッシュ", ["手動", "10回ごと", "5回ごと", "強め"], index=int(cfg.get("easy_refresh", 0)))
     easy_red_item = ChoiceItem("赤み対策", ["標準 (+0s)", "中 +0.03s", "最大 +0.06s"], index=int(cfg.get("easy_red", 0)))
 
     def apply_easy_tune(_val=None):
@@ -1467,7 +1463,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         alert_border_item.value = True
         poll_item.value = "5秒"
         auto_sleep_item.value = "OFF"
-        home_clean_item.value = "1分 (20s)"
+        home_clean_item.value = "1分"
         keep_warm_item.value = True
         rotation_item.value = "0度"
         accent_item.value = "赤+黒"
@@ -1475,7 +1471,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         vcom_item.value = "-0.90V(24)"
         source_v_item.value = "15.0V 標準"
         fr_item.value = "自動"
-        border_item.value = "Hi-Z (0s)"
+        border_item.value = "Hi-Z"
         theme_item.value = "ライト"
         easy_dark_item.index = 0
         easy_white_item.index = 0
@@ -1578,9 +1574,9 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
     # --- Level 3D: システム・電源 ---
     system_items = [
         ActionItem("システム情報", tag="[情報]", on_select=show_info),
-        ActionItem("高速リフレッシュ", tag="[3.6s]", on_select=lambda: display.force_clean(fast=True)),
-        ActionItem("完全リフレッシュ", tag="[20s]", on_select=lambda: display.force_clean(fast=False)),
-        ActionItem("初期設定に戻す", tag="[3.6s]", on_select=reset_all_defaults),
+        ActionItem("高速リフレッシュ", tag="[実行]", on_select=lambda: display.force_clean(fast=True)),
+        ActionItem("完全リフレッシュ", tag="[実行]", on_select=lambda: display.force_clean(fast=False)),
+        ActionItem("初期設定に戻す", tag="[初期化]", on_select=reset_all_defaults),
         ActionItem("QR再ペアリング", tag="[QR]", on_select=on_repair_qr),
         ActionItem("再起動", tag="[実行]", on_select=on_reboot),
     ]
@@ -1613,7 +1609,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
         ],
     )
 
-    all_menus.extend([root_menu, quick_status_menu, settings_menu, display_menu, hw_menu, expert_menu, system_menu])
+    timing_menus.extend([display_menu, expert_menu])
     nav = MenuNavigator(display, root_menu, on_exit=cb.get("on_home"))
     nav_ref[0] = nav
     apply_loaded_cfg()
@@ -1733,34 +1729,17 @@ def run_lab(display=None, inputs=None):
                     state["screen"] = "home"
                     render_home(clean=False)
                 elif nav.visible:
-                    if "LONG_CENTER" in keys:
-                        nav.push(ui_state["menus"]["quick_status"])
-                    else:
-                        nav.handle_keys(keys)
-                        if not nav.visible and state["screen"] == "menu":
-                            # Action opened an overlay screen (Info/Bench/QR/Saved)
-                            state["screen"] = "overlay"
+                    nav.handle_keys(keys)
+                    if not nav.visible and state["screen"] == "menu":
+                        # Action opened an overlay screen (Info/Bench/QR/Saved)
+                        state["screen"] = "overlay"
                 elif state["screen"] == "overlay":
-                    if "LONG_LEFT" in keys:
-                        nav.close()
-                        render_home(clean=False)
-                    elif any(k in ("LEFT", "CENTER", "UP", "DOWN") for k in keys):
+                    if any(k in ("LEFT", "CENTER", "UP", "DOWN") for k in keys):
                         state["screen"] = "menu"
                         nav.reshow(clean=True)
                 else:
                     # Level 0: Home / Message Board
-                    if "LONG_CENTER" in keys:
-                        # Long-press CENTER on Home -> instant 20s full clean!
-                        render_home(force_full=True)
-                    elif "LONG_LEFT" in keys:
-                        # Long-press LEFT on Home -> direct jump to Quick Status!
-                        if state["alert_active"]:
-                            display.set_border("white")
-                            state["alert_active"] = False
-                        state["screen"] = "menu"
-                        nav.open(clean=False, reset_cursor=True)
-                        nav.push(ui_state["menus"]["quick_status"])
-                    elif "CENTER" in keys:
+                    if "CENTER" in keys:
                         if state["alert_active"]:
                             display.set_border("white")
                             state["alert_active"] = False

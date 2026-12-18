@@ -518,17 +518,11 @@ def main():
                     state["screen"] = "home"
                     show_home(clean=False)
                 elif nav.visible:
-                    if "LONG_CENTER" in normalized:
-                        nav.push(ui_state["menus"]["quick_status"])
-                    else:
-                        nav.handle_keys(normalized)
-                        if not nav.visible and state["screen"] == "menu":
-                            state["screen"] = "overlay"
+                    nav.handle_keys(normalized)
+                    if not nav.visible and state["screen"] == "menu":
+                        state["screen"] = "overlay"
                 elif state["screen"] == "overlay":
-                    if "LONG_LEFT" in normalized:
-                        nav.close()
-                        show_home(clean=False)
-                    elif any(k in ("LEFT", "CENTER", "UP", "DOWN") for k in normalized):
+                    if any(k in ("LEFT", "CENTER", "UP", "DOWN") for k in normalized):
                         if nav.depth > 0:
                             state["screen"] = "menu"
                             nav.reshow(clean=True)
@@ -549,14 +543,7 @@ def main():
                         nav.open(clean=False, reset_cursor=True)
                 else:
                     # Level 0: Home / Message Board (works identically online or offline!)
-                    if "LONG_CENTER" in normalized:
-                        show_home(force_full=True)
-                    elif "LONG_LEFT" in normalized:
-                        clear_alert_border()
-                        state["screen"] = "menu"
-                        nav.open(clean=False, reset_cursor=True)
-                        nav.push(ui_state["menus"]["quick_status"])
-                    elif "CENTER" in normalized:
+                    if "CENTER" in normalized:
                         if state["alert_active"]:
                             clear_alert_border()
                         else:
