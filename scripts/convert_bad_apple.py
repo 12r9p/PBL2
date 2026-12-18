@@ -32,6 +32,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -97,6 +98,12 @@ def xor_bytes(a: bytes, b: bytes) -> bytes:
     return bytes(x ^ y for x, y in zip(a, b))
 
 
+def deflate_raw10(data: bytes) -> bytes:
+    """Raw DEFLATE with 10-bit (1KB) window — decodable in ~1ms with 1KB RAM on Pico."""
+    comp = zlib.compressobj(9, zlib.DEFLATED, -10)
+    return comp.compress(data) + comp.flush()
+
+
 def encode_video_with_ffmpeg(
     input_path: Path,
     width: int,
@@ -105,7 +112,7 @@ def encode_video_with_ffmpeg(
     max_seconds: float | None,
     threshold: int,
     invert: bool,
-    delta: bool = True,
+    mode: str = "epv3",
 ) -> list[bytes]:
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -133,7 +140,10 @@ def encode_video_with_ffmpeg(
         if len(buf) < raw_size:
             break
         mono = gray_to_mono_hlsb(buf, width, height, threshold=threshold, invert=invert)
-        if delta and prev_mono is not None:
+        if mode == "epv3":
+            raw = xor_bytes(mono, prev_mono) if prev_mono is not None else mono
+            frames.append(deflate_raw10(raw))
+        elif mode == "epv2" and prev_mono is not None:
             frames.append(packbits_encode(xor_bytes(mono, prev_mono)))
         else:
             frames.append(packbits_encode(mono))
@@ -179,10 +189,10 @@ def generate_sample_frames(width: int, height: int, count: int = 30) -> list[byt
     return frames
 
 
-def write_epv(out_path: Path, frames: list[bytes], width: int, height: int, fps: int, delta: bool = True) -> None:
+def write_epv(out_path: Path, frames: list[bytes], width: int, height: int, fps: int, mode: str = "epv3") -> None:
     if len(frames) > 65535:
         frames = frames[:65535]
-    magic = b"EPV2" if delta else b"EPV1"
+    magic = mode.upper().encode("ascii")
     with out_path.open("wb") as fh:
         fh.write(struct.pack("<4sHHBH", magic, width, height, max(1, min(30, fps)), len(frames)))
         for payload in frames:
@@ -242,9 +252,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", nargs="?", type=Path, help="Input video file (e.g. bad_apple.mp4)")
     parser.add_argument("-o", "--output", type=Path, default=ROOT / "pico" / "bad_apple.bin", help="Output EPV1 file")
-    parser.add_argument("--fps", type=int, default=10, help="Target FPS (default: 10, matches A2 gray-video LUT)")
-    parser.add_argument("--scale", type=int, choices=(1, 2), default=2, help="2 = 148x76 (default), 1 = 296x152")
-    parser.add_argument("--no-delta", action="store_true", help="Write EPV1 keyframes only instead of EPV2 XOR-delta")
+    parser.add_argument("--fps", type=int, default=8, help="Target FPS (default: 8, matches 112ms crisp video LUT)")
+    parser.add_argument("--scale", type=int, choices=(1, 2), default=1, help="1 = full 296x152 (default), 2 = 148x76")
+    parser.add_argument("--codec", choices=("epv3", "epv2", "epv1"), default="epv3", help="epv3=DEFLATE+XOR (~960KB full-res, default)")
     parser.add_argument("--max-seconds", type=float, default=None, help="Optional clip length limit in seconds")
     parser.add_argument("--threshold", type=int, default=128, help="Grayscale B/W threshold 0..255 (default: 128)")
     parser.add_argument("--invert", action="store_true", help="Invert black and white")
@@ -254,7 +264,7 @@ def main() -> int:
 
     enc_w = WIDTH // args.scale
     enc_h = HEIGHT // args.scale
-    use_delta = (not args.no_delta) and (not args.sample)
+    mode = "epv1" if args.sample else args.codec
 
     if args.sample:
         frames = generate_sample_frames(enc_w, enc_h, count=30)
@@ -263,7 +273,7 @@ def main() -> int:
             print(f"Input file not found: {args.input}", file=sys.stderr)
             return 1
         frames = encode_video_with_ffmpeg(
-            args.input, enc_w, enc_h, args.fps, args.max_seconds, args.threshold, args.invert, delta=use_delta
+            args.input, enc_w, enc_h, args.fps, args.max_seconds, args.threshold, args.invert, mode=mode
         )
     else:
         parser.error("Specify an input video path or --sample")
@@ -272,7 +282,7 @@ def main() -> int:
         print("No frames encoded!", file=sys.stderr)
         return 1
 
-    write_epv(args.output, frames, enc_w, enc_h, args.fps, delta=use_delta)
+    write_epv(args.output, frames, enc_w, enc_h, args.fps, mode=mode)
     if args.copy:
         copy_to_pico(args.output)
     return 0

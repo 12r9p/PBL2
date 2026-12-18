@@ -28,6 +28,19 @@ try:
     import ustruct as struct
 except ImportError:
     import struct
+try:
+    import deflate
+    import io as _io
+except ImportError:
+    deflate = None
+    _io = None
+try:
+    import zlib as _zlib
+except ImportError:
+    try:
+        import uzlib as _zlib
+    except ImportError:
+        _zlib = None
 
 from epaper_2in66_b import PARTIAL_PROFILES, SPEED_PRESETS, build_partial_lut
 from epaper_ui import (
@@ -1101,6 +1114,20 @@ def _xor_inplace(dst, delta):
         dst[i] ^= delta[i]
 
 
+def _decode_epv3_frame(payload, dst):
+    """Decompress raw DEFLATE (wbits=-10, 1KB window) frame into dst bytearray."""
+    if deflate is not None and _io is not None:
+        with deflate.DeflateIO(_io.BytesIO(payload), deflate.RAW, 10) as stream:
+            n = stream.readinto(dst)
+        return n
+    if _zlib is not None:
+        raw = _zlib.decompress(payload, -10)
+        n = min(len(raw), len(dst))
+        dst[:n] = raw[:n]
+        return n
+    raise RuntimeError("Neither deflate nor zlib available for EPV3")
+
+
 def _decode_packbits(src, dst):
     """Decode PackBits RLE payload into dst bytearray (Viper-accelerated on Pico)."""
     if _viper_decode_packbits is not None:
@@ -1229,10 +1256,11 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
                 display.show_text("Bad Apple エラー", ["ファイルが壊れています"], footer="◀/決定: 戻る")
                 return
             magic, w, h, fps, frame_count = struct.unpack("<4sHHBH", hdr)
-            is_delta = (magic == b"EPV2")
+            is_deflate = (magic == b"EPV3")
+            is_delta = magic in (b"EPV2", b"EPV3")
             half_res = (w == LANDSCAPE_WIDTH // 2 and h == LANDSCAPE_HEIGHT // 2)
             full_res = (w == LANDSCAPE_WIDTH and h == LANDSCAPE_HEIGHT)
-            if magic not in (b"EPV1", b"EPV2") or not (full_res or half_res) or frame_count == 0:
+            if magic not in (b"EPV1", b"EPV2", b"EPV3") or not (full_res or half_res) or frame_count == 0:
                 display.show_text("Bad Apple エラー", ["非対応のフォーマットです"], footer="◀/決定: 戻る")
                 return
 
@@ -1293,19 +1321,20 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
                     if len(payload) < plen:
                         break
 
+                    decode_fn = _decode_epv3_frame if is_deflate else _decode_packbits
                     if half_res:
                         if is_delta and f_idx > 0:
-                            _decode_packbits(payload, delta_buf)
+                            decode_fn(payload, delta_buf)
                             _xor_inplace(small_buf, delta_buf)
                         else:
-                            _decode_packbits(payload, small_buf)
+                            decode_fn(payload, small_buf)
                         _upscale_2x_148x76(small_buf, display.black_buf)
                     else:
                         if is_delta and f_idx > 0:
-                            _decode_packbits(payload, delta_buf)
+                            decode_fn(payload, delta_buf)
                             _xor_inplace(display.black_buf, delta_buf)
                         else:
-                            _decode_packbits(payload, display.black_buf)
+                            decode_fn(payload, display.black_buf)
 
                     # 2. Wait for previous partial refresh to finish (plus FPS pacing if ahead)
                     epd.finish_partial(wait=True)
