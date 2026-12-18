@@ -85,7 +85,7 @@ PARTIAL_PROFILES = {
     "fresh":  (3, 1,  3, 26, 22, 7, 1, 4, 0x7, 0x5),  # balanced partial (~0.40s, keep_black=1 prevents red creep)
     "snap":   (2, 1,  5, 21, 17, 5, 1, 3, 0x7, 0x6),  # fast ~0.34s active UI (reset=5 & keep_black=1 prevent red!)
     "hyper":  (3, 1,  4, 24, 15, 5, 2, 3, 0x7, 0x5),  # ~0.38s light partial
-    "ultra":  (2, 1,  2, 20, 14, 4, 2, 2, 0x7, 0x6),  # ~0.30s extreme-speed UI
+    "ultra":  (0, 0,  0, 16, 14, 3, 0, 2, 0x7, 0x7),  # extreme A2-style ~0.18s max speed @ FR=7 (125Hz)
     "deep":   (6, 2, 14, 56, 24, 8, 3, 5, 0x6, 0x4),  # strongest erase (~1.5s)
     "simple": (0, 0,  0, 40, 22, 6, 0, 3, 0x4, 0x4),  # single-pulse + white clean
 }
@@ -93,6 +93,7 @@ PARTIAL_PROFILES = {
 # Paired speed presets: (fresh_profile, p1_white, p1_black, p2_white, p2_black, polish_fr)
 # Note: Pass 2 is pure white-scrub (p2_black=0) so black pixels never drift reddish!
 SPEED_PRESETS = {
+    "ultra":    ("ultra", 14, 5, 14, 0, 0x7),  # ~180ms max-speed A2 nav @ FR7 + ~125ms polish
     "turbo260": ("snap",  14, 5, 14, 0, 0x6),  # ~330ms nav + P1(w+b) + P2(white-only), zero red
     "balanced": ("fresh", 16, 5, 14, 0, 0x5),  # ~400ms nav + P1(w+b) + P2(white-only), B1 depth
     "crisp":    ("turbo", 14, 4, 14, 0, 0x5),  # ~650ms nav + white-focused polish

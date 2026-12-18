@@ -59,6 +59,7 @@ BORDER_MAP = {
 }
 
 SPEED_MAP = {
+    "Ultra":    "ultra",
     "Turbo260": "turbo260",
     "Balanced": "balanced",
     "Crisp":    "crisp",
@@ -627,7 +628,7 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         display.set_theme(THEME_DARK if val == "Dark" else THEME_LIGHT)
         print("Theme ->", val)
 
-    speed_item = ChoiceItem("Speed", ["Turbo260", "Balanced", "Crisp", "Quality"], value="Turbo260", on_change=on_speed)
+    speed_item = ChoiceItem("Speed", ["Ultra", "Turbo260", "Balanced", "Crisp", "Quality"], value="Turbo260", on_change=on_speed)
     polish_item = ChoiceItem("Auto Polish", ["2-Stage", "1-Stage", "OFF"], value="2-Stage", on_change=on_polish)
     vcom_item = ChoiceItem("VCOM 0x2C", list(VCOM_MAP.keys()), value="-0.90V(24)", on_change=on_vcom)
     source_v_item = ChoiceItem("Source V", list(SOURCE_V_MAP.keys()), value="15.0V Std", on_change=on_source_v)
