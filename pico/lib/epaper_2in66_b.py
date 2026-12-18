@@ -75,7 +75,7 @@ PARTIAL_PROFILES = {
     "clean":  (5, 2, 10, 42, 22, 7, 2, 4, 0x6, 0x4),  # crisp black & bright white (~1.15s)
     "fast":   (4, 2,  8, 34, 20, 6, 2, 4, 0x6, 0x4),  # strong erase for baked pixels (~0.85s)
     "turbo":  (4, 1,  6, 28, 18, 6, 2, 3, 0x6, 0x4),  # balanced sub-second (~0.68s)
-    "fresh":  (3, 1,  3, 26, 26, 9, 3, 4, 0x7, 0x5),  # tuned for partial-drawn pixels (~0.42s, crisp dark black)
+    "fresh":  (3, 1,  3, 26, 22, 7, 2, 4, 0x7, 0x5),  # tuned for partial-drawn pixels (~0.40s, zero red + pairs with polish -> B1 depth)
     "hyper":  (3, 1,  4, 24, 15, 5, 2, 3, 0x7, 0x5),  # ~0.38s light partial
     "ultra":  (2, 1,  2, 20, 14, 4, 2, 2, 0x7, 0x6),  # ~0.30s extreme-speed UI
     "deep":   (6, 2, 14, 56, 24, 8, 3, 5, 0x6, 0x4),  # strongest erase (~1.5s)
@@ -238,7 +238,7 @@ def build_partial_lut(swap_polarity=False, profile="clean",
     return bytes(lut)
 
 
-def build_polish_lut(swap_polarity=False, white_frames=18, black_frames=12,
+def build_polish_lut(swap_polarity=False, white_frames=18, black_frames=6,
                      frame_rate_code=0x5, vgh=0x17, vsh1=0x41, vsh2=0xB0,
                      vsl=0x32, vcom=0x24):
     """Build a short, flash-free SSD1680 polish LUT (~0.24s) to reinforce newly changed pixels.
@@ -365,7 +365,7 @@ class EPD_2in66_B:
                  spi_baudrate=20_000_000, keep_analog_in_partial=False,
                  adaptive_partial=False, baked_erase_profile="fast",
                  fresh_partial_profile="fresh", vcom=0x24,
-                 polish_white_frames=18, polish_black_frames=12):
+                 polish_white_frames=18, polish_black_frames=6):
         self.reset_pin = Pin(RST_PIN, Pin.OUT)
 
         self.busy_pin = Pin(BUSY_PIN, Pin.IN, Pin.PULL_UP)
@@ -665,7 +665,7 @@ class EPD_2in66_B:
         """Non-blocking check: True while the SSD1680 controller is actively driving the panel."""
         return self.busy_pin.value() == 1
 
-    def configure_polish_waveform(self, white_frames=18, black_frames=12,
+    def configure_polish_waveform(self, white_frames=18, black_frames=6,
                                   frame_rate_code=0x5, swap_polarity=None, vcom=0x24):
         """Configure the post-partial polish LUT used by start_polish()/polish()."""
         if swap_polarity is None:

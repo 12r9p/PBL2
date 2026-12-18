@@ -907,10 +907,8 @@ class Menu:
         fb.fill_rect(0, 134, LANDSCAPE_WIDTH, 18, COLOR_WHITE)
         if self.footer is not None:
             hint = str(self.footer)
-        elif self.total_pages() > 1:
-            hint = "U/D:Sel L/R:Pg CTR:OK"
         else:
-            hint = "UP/DOWN:Sel  CTR:Open"
+            hint = "U/D:Sel R/CTR:Open"
         fb.text(hint[:30], 8, 140, COLOR_BLACK)
 
         pages = self.total_pages()
@@ -1060,17 +1058,14 @@ class Menu:
             return None, None
 
         if key == "LEFT":
-            if self.total_pages() > 1:
-                self.page = (self.page - 1) % self.total_pages()
-                self.row_in_page = 0
-                return full, None
             return None, None
 
         if key == "RIGHT":
-            if self.total_pages() > 1:
-                self.page = (self.page + 1) % self.total_pages()
-                self.row_in_page = 0
-                return full, None
+            item = self.selected_item()
+            if item.kind == "choice":
+                self.popup_open = True
+                self.popup_cursor = item.index
+                return self._popup_rect(), None
             return None, None
 
         if key == "CENTER":
