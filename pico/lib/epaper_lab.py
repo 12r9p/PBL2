@@ -743,62 +743,114 @@ def run_speed_benchmark(display):
     display.show_text("描画速度ベンチマーク", lines, footer="左/決定: メニューに戻る")
 
 
-def run_before_after_demo(display):
-    """Visual Before/After comparison demo: 20.0s official full refresh vs custom partial."""
+def run_before_after_demo(display, inputs=None):
+    """Interactive Before/After hands-on demo: operate the same UI in 20s Official vs 0.38s Custom!"""
     _begin_calib_screen(display)
     fb = display.canvas
+    demo_items = ("項目 A: 在室中", "項目 B: 授業中", "項目 C: 会議中")
+    cursor = 0
+    official_mode = False  # False = Custom Fast (~0.38s), True = Official Full (~20.0s)
+    last_fast_ms = 0
+    last_full_ms = 0
+    last_ms = 0
 
-    # Draw static header and "Before (Official 20.0s)" full-width bar
-    draw_text(fb, "ビフォー / アフター比較", 8, 5, COLOR_BLACK)
-    fb.hline(6, 21, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
+    def draw_screen(full_frame=True):
+        if full_frame:
+            display.clear_canvas()
+        # Header
+        fb.fill_rect(0, 0, LANDSCAPE_WIDTH, 21, COLOR_WHITE)
+        draw_text(fb, "ビフォー / アフター体験", 8, 5, COLOR_BLACK)
+        badge = "純正20秒" if official_mode else "独自高速"
+        bw = text_width(badge) + 8
+        bx = LANDSCAPE_WIDTH - 8 - bw
+        if official_mode:
+            fb.fill_rect(bx, 3, bw, 16, COLOR_BLACK)
+            draw_text(fb, badge, bx + 4, 5, COLOR_WHITE)
+        else:
+            _draw_round_rect(fb, bx, 3, bw, 16)
+            draw_text(fb, badge, bx + 4, 5, COLOR_BLACK)
+        fb.hline(6, 21, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
 
-    draw_text(fb, "純正ドライバ (全面20.0秒)", 8, 27, COLOR_BLACK)
-    fb.rect(8, 43, 280, 14, COLOR_BLACK)
-    fb.fill_rect(10, 45, 276, 10, COLOR_BLACK)
+        # Interactive 3-row demo list
+        for i, label in enumerate(demo_items):
+            y = 26 + i * 22
+            fb.fill_rect(8, y, 280, 21, COLOR_WHITE)
+            if i == cursor:
+                _draw_round_rect(fb, 8, y, 280, 20)
+                fb.fill_rect(10, y + 3, 4, 14, COLOR_BLACK)
+                fb.text(">", 18, y + 6, COLOR_BLACK)
+            draw_text(fb, label, 30, y + 4, COLOR_BLACK)
 
-    draw_text(fb, "独自部分書き換え (実測中...)", 8, 64, COLOR_BLACK)
-    fb.rect(8, 80, 280, 14, COLOR_BLACK)
-    fb.hline(6, 132, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
-    draw_text(fb, "左/決定: メニューに戻る", 8, 137, COLOR_BLACK)
+        # Live timing comparison strip
+        fb.fill_rect(6, 94, LANDSCAPE_WIDTH - 12, 36, COLOR_WHITE)
+        fb.hline(6, 94, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
+        if last_ms > 0:
+            mode_name = "純正" if official_mode else "独自"
+            ratio = (last_full_ms or 20000) / max(1, last_fast_ms or last_ms)
+            info = "前回({}): {}  比:{:.0f}倍速".format(mode_name, _fmt_sec(last_ms), ratio)
+            bar_w = max(6, min(276, int(276 * min(last_ms, 20000) / 20000)))
+        else:
+            info = "上下で操作して速度差を体感!"
+            bar_w = 0
+        draw_text(fb, info, 8, 98, COLOR_BLACK)
+        fb.rect(8, 115, 280, 12, COLOR_BLACK)
+        if bar_w > 0:
+            fb.fill_rect(10, 117, bar_w, 8, COLOR_BLACK)
+
+        # Footer
+        fb.hline(6, 132, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
+        fb.fill_rect(0, 134, LANDSCAPE_WIDTH, 18, COLOR_WHITE)
+        draw_text(fb, "上下:操作 右/決定:切替 左:戻", 8, 137, COLOR_BLACK)
+
+    draw_screen(full_frame=True)
     display.flush(_internal=True)
+    print("Before/After Interactive Demo ready (UP/DOWN: move, RIGHT/CENTER: toggle 20s/Fast, LEFT: exit)")
 
-    # Live 5-step partial burst so spectators see the real speed right on screen!
-    samples = []
-    for step in range(1, 6):
-        fb.fill_rect(8, 100, 280, 28, COLOR_WHITE)
-        draw_text(fb, "ライブ更新テスト {}/5".format(step), 8, 102, COLOR_BLACK)
-        # Animated progress blocks on the live strip
-        for b in range(step):
-            fb.fill_rect(180 + b * 20, 102, 14, 12, COLOR_BLACK)
+    def commit_move():
+        nonlocal last_ms, last_fast_ms, last_full_ms
+        draw_screen(full_frame=official_mode)
         t0 = time.ticks_ms()
-        display.flush(rect=(8, 98, 280, 30), _internal=True)
-        dt = max(1, time.ticks_diff(time.ticks_ms(), t0))
-        samples.append(dt)
+        if official_mode:
+            display.flush(force_full=True, _internal=True)
+            last_ms = max(1, time.ticks_diff(time.ticks_ms(), t0))
+            last_full_ms = last_ms
+        else:
+            display.flush(rect=(6, 24, LANDSCAPE_WIDTH - 12, 108), _internal=True)
+            last_ms = max(1, time.ticks_diff(time.ticks_ms(), t0))
+            last_fast_ms = last_ms
+        # Update the timing bar immediately after measuring (fast partial if fast mode)
+        draw_screen(full_frame=False)
+        if not official_mode:
+            display.flush(rect=(6, 94, LANDSCAPE_WIDTH - 12, 36), _internal=True)
+        print("Before/After [{}]: {} ms".format("OFFICIAL 20s" if official_mode else "FAST", last_ms))
 
-    avg_ms = sum(samples) // len(samples)
-    speedup = 20000.0 / max(1, avg_ms)
-    bar_w = max(6, min(276, int(276 * avg_ms / 20000)))
+    if inputs is None:
+        # Non-interactive simulator test: run 1 fast move + toggle + 1 official move
+        cursor = 1
+        commit_move()
+        official_mode = True
+        cursor = 2
+        commit_move()
+        return
 
-    fb.fill_rect(8, 62, 280, 68, COLOR_WHITE)
-    draw_text(
-        fb,
-        "独自波形: {} ({:.0f}倍速!)".format(_fmt_sec(avg_ms), speedup),
-        8,
-        64,
-        COLOR_BLACK,
-    )
-    fb.rect(8, 80, 280, 14, COLOR_BLACK)
-    fb.fill_rect(10, 82, bar_w, 10, COLOR_BLACK)
-    draw_text(
-        fb,
-        "5回平均: {}ms  (純正比 {:.1f}x)".format(avg_ms, speedup),
-        8,
-        102,
-        COLOR_BLACK,
-    )
-    draw_text(fb, "モード: {} / 自動仕上げ:{}回".format(display.epd.speed_preset, display.polish_passes), 8, 117, COLOR_BLACK)
-    display.flush(rect=(6, 62, 284, 68), _internal=True)
-    print("Before/After Demo: avg={}ms ({:.1f}x vs 20.0s)".format(avg_ms, speedup))
+    while True:
+        keys = inputs.poll()
+        for k in keys:
+            if k in ("LEFT", "LONG_LEFT", "BOOTSEL"):
+                return
+            if k == "UP":
+                cursor = (cursor - 1) % len(demo_items)
+                commit_move()
+            elif k == "DOWN":
+                cursor = (cursor + 1) % len(demo_items)
+                commit_move()
+            elif k in ("RIGHT", "CENTER"):
+                official_mode = not official_mode
+                draw_screen(full_frame=False)
+                display.flush(rect=(0, 0, LANDSCAPE_WIDTH, 22), _internal=True)
+                print("Before/After mode ->", "OFFICIAL 20s" if official_mode else "FAST")
+        display.tick()
+        time.sleep_ms(5)
 
 
 def run_snake_game(display, inputs=None):
@@ -1516,7 +1568,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
             ActionItem("黒レベル調整", tag="[調整]", on_select=lambda: _run_interactive_calib(lambda: run_black_calibration(display, inputs))),
             ActionItem("VCOM調整", tag="[調整]", on_select=lambda: _run_interactive_calib(lambda: run_vcom_calibration(display, inputs, vcom_item))),
             ActionItem("仕上げ回数比較", tag="[比較]", on_select=lambda: _run_interactive_calib(lambda: run_polish_comparison(display, inputs, polish_item))),
-            ActionItem("ビフォーアフター", tag="[デモ]", on_select=lambda: run_before_after_demo(display)),
+            ActionItem("ビフォーアフター", tag="[体験]", on_select=lambda: _run_interactive_calib(lambda: run_before_after_demo(display, inputs))),
             ActionItem("スネークゲーム", tag="[遊]", on_select=lambda: _run_interactive_calib(lambda: run_snake_game(display, inputs))),
             ActionItem("描画速度計測", tag="[計測]", on_select=lambda: run_speed_benchmark(display)),
             ActionItem("残像テスト", tag="[実行]", on_select=lambda: run_ghost_stress(display)),
@@ -1681,17 +1733,34 @@ def run_lab(display=None, inputs=None):
                     state["screen"] = "home"
                     render_home(clean=False)
                 elif nav.visible:
-                    nav.handle_keys(keys)
-                    if not nav.visible and state["screen"] == "menu":
-                        # Action opened an overlay screen (Info/Bench/QR/Saved)
-                        state["screen"] = "overlay"
+                    if "LONG_CENTER" in keys:
+                        nav.push(ui_state["menus"]["quick_status"])
+                    else:
+                        nav.handle_keys(keys)
+                        if not nav.visible and state["screen"] == "menu":
+                            # Action opened an overlay screen (Info/Bench/QR/Saved)
+                            state["screen"] = "overlay"
                 elif state["screen"] == "overlay":
-                    if any(k in ("LEFT", "CENTER", "UP", "DOWN") for k in keys):
+                    if "LONG_LEFT" in keys:
+                        nav.close()
+                        render_home(clean=False)
+                    elif any(k in ("LEFT", "CENTER", "UP", "DOWN") for k in keys):
                         state["screen"] = "menu"
                         nav.reshow(clean=True)
                 else:
                     # Level 0: Home / Message Board
-                    if "CENTER" in keys:
+                    if "LONG_CENTER" in keys:
+                        # Long-press CENTER on Home -> instant 20s full clean!
+                        render_home(force_full=True)
+                    elif "LONG_LEFT" in keys:
+                        # Long-press LEFT on Home -> direct jump to Quick Status!
+                        if state["alert_active"]:
+                            display.set_border("white")
+                            state["alert_active"] = False
+                        state["screen"] = "menu"
+                        nav.open(clean=False, reset_cursor=True)
+                        nav.push(ui_state["menus"]["quick_status"])
+                    elif "CENTER" in keys:
                         if state["alert_active"]:
                             display.set_border("white")
                             state["alert_active"] = False

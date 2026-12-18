@@ -1074,6 +1074,9 @@ class ButtonInput:
         enable_serial=True,
         use_irq=True,
         debounce_ms=160,
+        hold_ms=650,
+        repeat_delay_ms=500,
+        repeat_interval_ms=260,
         led_pin="LED",
         led_enabled=True,
         rotated_180=False,
@@ -1088,8 +1091,14 @@ class ButtonInput:
         self.led_enabled = bool(led_enabled)
         self.rotated_180 = bool(rotated_180)
         self._debounce_ms = max(20, int(debounce_ms))
+        self._hold_ms = max(250, int(hold_ms))
+        self._repeat_delay_ms = max(200, int(repeat_delay_ms))
+        self._repeat_interval_ms = max(80, int(repeat_interval_ms))
         self._bootsel_enabled = bool(enable_bootsel) and rp2 is not None and hasattr(rp2, "bootsel_button")
         self._prev_state = {name: 1 for name in self.buttons}
+        self._press_start_ms = {name: 0 for name in self.buttons}
+        self._hold_fired = {name: False for name in self.buttons}
+        self._last_repeat_ms = {name: 0 for name in self.buttons}
         self._prev_bootsel = False
         self._last_bootsel_ms = time.ticks_ms()
 
@@ -1228,11 +1237,39 @@ class ButtonInput:
                 "a": "LEFT", "A": "LEFT", "h": "LEFT", "H": "LEFT", "\x7f": "LEFT",
                 "d": "RIGHT", "D": "RIGHT", "l": "RIGHT", "L": "RIGHT",
                 "\r": "CENTER", "\n": "CENTER", " ": "CENTER", "z": "CENTER", "Z": "CENTER",
+                "x": "LONG_LEFT", "X": "LONG_LEFT",
+                "c": "LONG_CENTER", "C": "LONG_CENTER",
                 "b": "BOOTSEL", "B": "BOOTSEL",
             }.get(ch)
             if mapped:
                 self._toggle_led()
                 events.append(mapped)
+
+    def _poll_holds_and_repeats(self, events):
+        """Detect physical GPIO long-presses (LONG_<KEY>) and UP/DOWN key repeats."""
+        now = time.ticks_ms()
+        for name, pin in self.buttons.items():
+            pressed = (pin.value() == 0)
+            if pressed:
+                if self._press_start_ms[name] == 0:
+                    self._press_start_ms[name] = now
+                    self._hold_fired[name] = False
+                    self._last_repeat_ms[name] = now
+                else:
+                    held = time.ticks_diff(now, self._press_start_ms[name])
+                    logical = self._remap_physical(name)
+                    if logical in ("UP", "DOWN"):
+                        if held >= self._repeat_delay_ms and time.ticks_diff(now, self._last_repeat_ms[name]) >= self._repeat_interval_ms:
+                            self._last_repeat_ms[name] = now
+                            self._toggle_led()
+                            events.append(logical)
+                    elif not self._hold_fired[name] and held >= self._hold_ms:
+                        self._hold_fired[name] = True
+                        self._toggle_led()
+                        events.append("LONG_" + logical)
+            else:
+                self._press_start_ms[name] = 0
+                self._hold_fired[name] = False
 
     def poll(self):
         """Return all queued button press events (non-blocking list of names)."""
@@ -1250,6 +1287,7 @@ class ButtonInput:
         else:
             self._poll_gpio_edges(events)
 
+        self._poll_holds_and_repeats(events)
         self._check_bootsel(events)
         self._poll_serial_keys(events)
         return events
@@ -1838,9 +1876,17 @@ class MenuNavigator:
             self._stack[-1].show(clean=clean)
 
     def handle_keys(self, keys, async_update=True):
-        """Route keys to the top menu on the stack (or open root if closed)."""
+        """Route keys to the top menu on the stack (or open root if closed).
+
+        LONG_LEFT jumps straight back to Home from any menu depth!
+        """
         if not keys:
             return False
+        if "LONG_LEFT" in keys:
+            self.close()
+            if self.on_exit is not None:
+                self.on_exit()
+            return True
         if not self._stack:
             self.open()
             return True
