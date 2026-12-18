@@ -26,9 +26,7 @@ from epaper_ui import (
 from epaper_lab import create_product_ui
 
 DEVICE_TOKEN_FILE = getattr(config, "DEVICE_TOKEN_FILE", "device_token.txt")
-# Short interval for bench testing; raise this after the experiment.
 TELEMETRY_INTERVAL_MS = 10000
-MESSAGE_POLL_INTERVAL_MS = 5000
 
 
 def connect_wifi(timeout_s=30):
@@ -229,7 +227,8 @@ def main():
     display = Display(mode=MODE_FAST)
     inputs = ButtonInput()
 
-    display.show_text("教員メッセージボード", ["起動中...", "Wi-Fiに接続しています..."])
+    # Connect Wi-Fi BEFORE the first display flush so we don't waste a 20s initial
+    # full clear on a temporary "Connecting..." splash screen.
     wifi_ok = connect_wifi()
     print("Wi-Fi connected:", wifi_ok)
 
@@ -352,10 +351,17 @@ def main():
     )
 
     if not wifi_ok:
-        display.show_text("Wi-Fi設定が必要です", ["pico/.env にSSIDとパスワードを設定", "copy_to_pico.py を実行してください"])
+        display.show_text(
+            "Wi-Fi設定が必要です",
+            ["pico/.env にSSIDとパスワードを設定", "copy_to_pico.py を実行してください"],
+            footer="矢印キー: メニューを開く",
+        )
     else:
         try:
             ntptime.settime()
+        except Exception as ntp_exc:
+            print("NTP sync skipped:", ntp_exc)
+        try:
             state["token"] = load_device_token()
             if state["token"]:
                 pair_state = https_json("GET", "/api/device/pair/status", token=state["token"])
@@ -385,7 +391,11 @@ def main():
         except Exception as exc:
             print("Worker setup failed:", exc)
             state["token"] = load_device_token()
-            display.show_text("サーバー接続エラー", [str(exc)[:34], "Wi-Fi / ca.pem を確認してください"])
+            display.show_text(
+                "サーバー接続エラー",
+                [str(exc)[:34], "Wi-Fi / ca.pem を確認してください"],
+                footer="矢印キー: メニューを開く",
+            )
 
     last_send = time.ticks_ms()
     last_pair_check = time.ticks_ms()
@@ -416,15 +426,6 @@ def main():
                 if state["screen"] == "sleeping":
                     state["screen"] = "home"
                     show_home(clean=False)
-                elif not state["paired"]:
-                    if "CENTER" in normalized and wifi_ok and state["token"]:
-                        try:
-                            state["claim_url"] = refresh_pairing(state["token"])
-                            last_pair_refresh = time.ticks_ms()
-                            draw_pairing(display, state["claim_url"])
-                        except Exception as exc:
-                            print("Worker request failed:", exc)
-                            display.show_text("Worker error", [str(exc)[:34]])
                 elif nav.visible:
                     nav.handle_keys(normalized)
                     if not nav.visible and state["screen"] == "menu":
@@ -434,8 +435,25 @@ def main():
                         if nav.depth > 0:
                             state["screen"] = "menu"
                             nav.reshow(clean=True)
+                        elif state["paired"]:
+                            show_home(clean=False)
+                        elif state["claim_url"]:
+                            draw_pairing(display, state["claim_url"])
                         else:
                             show_home(clean=False)
+                elif not state["paired"]:
+                    if "CENTER" in normalized and wifi_ok and state["token"]:
+                        try:
+                            state["claim_url"] = refresh_pairing(state["token"])
+                            last_pair_refresh = time.ticks_ms()
+                            draw_pairing(display, state["claim_url"])
+                        except Exception as exc:
+                            print("Worker request failed:", exc)
+                            state["screen"] = "overlay"
+                            display.show_text("通信エラー", [str(exc)[:34]], footer="左/決定: 戻る")
+                    else:
+                        state["screen"] = "menu"
+                        nav.open(clean=False, reset_cursor=True)
                 else:
                     # Level 0: Home / Message Board
                     if "CENTER" in normalized:
@@ -482,11 +500,11 @@ def main():
                     pair_state = https_json("GET", "/api/device/pair/status", token=state["token"])
                     if pair_state.get("paired") and not state["paired"]:
                         state["paired"] = True
-                        show_home(clean=True)
+                        fetch_message()
                     elif not pair_state.get("paired") and time.ticks_diff(now, last_pair_refresh) > 540000:
                         state["claim_url"] = refresh_pairing(state["token"])
                         last_pair_refresh = now
-                        draw_pairing(display, state["claim_url"], "QR renewed - scan again")
+                        draw_pairing(display, state["claim_url"], "QRを更新しました")
                 except Exception as exc:
                     if "401" in str(exc):
                         remove_device_token()
@@ -494,7 +512,7 @@ def main():
                             state["token"], state["claim_url"] = request_pairing()
                             state["paired"] = False
                             last_pair_refresh = now
-                            draw_pairing(display, state["claim_url"], "New pairing QR")
+                            draw_pairing(display, state["claim_url"], "新しいQRを発行")
                         except Exception as retry_exc:
                             print("Re-pair failed:", retry_exc)
 

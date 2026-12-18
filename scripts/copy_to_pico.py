@@ -22,6 +22,11 @@ FILES = (
     (ROOT / "pico" / "main.py", "main.py"),
     (ROOT / "pico" / "ca.pem", "ca.pem"),
 )
+LEGACY_PICO_FILES = (
+    "kb_demo.py",
+    "epaper_2in66.py",
+    "demo_settings_ui.py",
+)
 
 
 def read_env(path: Path) -> dict[str, str]:
@@ -63,9 +68,13 @@ def find_mpremote() -> tuple[list[str], dict[str, str]]:
 
 
 def run(command: list[str], env: dict[str, str] | None = None) -> None:
-    result = subprocess.run(command, cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True, text=True)
     if result.returncode:
-        raise RuntimeError("USB copy failed; check the Pico USB connection and mpremote installation")
+        detail = (result.stderr or result.stdout or "").strip()
+        msg = "USB copy failed; check the Pico USB connection and mpremote installation"
+        if detail:
+            msg += "\n" + detail
+        raise RuntimeError(msg)
 
 
 def main() -> int:
@@ -145,10 +154,22 @@ def main() -> int:
             return 1
 
     try:
-        for source, destination in FILES:
+        total = len(FILES)
+        for idx, (source, destination) in enumerate(FILES, 1):
+            print("[{}/{}] Copying {}...".format(idx, total, destination), flush=True)
             run(mpremote_cmd + ["connect", "auto", "fs", "cp", str(source), ":" + destination], env=env)
 
+        # Clean up legacy / temporary scripts on the Pico flash
+        cleanup_py = (
+            "import os\n"
+            "for f in {!r}:\n"
+            " try:\n  os.remove(f)\n"
+            " except OSError:\n  pass\n"
+        ).format(LEGACY_PICO_FILES)
+        run(mpremote_cmd + ["connect", "auto", "exec", cleanup_py], env=env)
+
         if config is not None:
+            print("Writing config.py...", flush=True)
             with tempfile.TemporaryDirectory(prefix="pico-config-") as directory:
                 config_path = Path(directory) / "config.py"
                 config_path.write_text(config, encoding="utf-8")
@@ -169,6 +190,7 @@ def main() -> int:
                     env=env,
                 )
 
+        print("Resetting Pico...", flush=True)
         run(mpremote_cmd + ["connect", "auto", "reset"], env=env)
     except (OSError, ValueError, RuntimeError, SyntaxError) as error:
         print(str(error), file=sys.stderr)
