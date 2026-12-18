@@ -82,10 +82,10 @@ PARTIAL_PROFILES = {
     "clean":  (5, 2, 10, 42, 22, 7, 2, 4, 0x6, 0x4),  # crisp black & bright white (~1.15s)
     "fast":   (4, 2,  8, 34, 20, 6, 2, 4, 0x6, 0x4),  # strong erase for baked pixels (~0.85s)
     "turbo":  (4, 1,  6, 28, 18, 6, 2, 3, 0x6, 0x4),  # balanced sub-second (~0.68s)
-    "fresh":  (3, 1,  3, 26, 22, 7, 1, 4, 0x7, 0x5),  # balanced partial (~0.40s, keep_black=1 prevents red creep)
-    "snap":   (2, 1,  5, 21, 17, 5, 1, 3, 0x7, 0x6),  # fast ~0.34s active UI (reset=5 & keep_black=1 prevent red!)
-    "hyper":  (3, 1,  4, 24, 15, 5, 2, 3, 0x7, 0x5),  # ~0.38s light partial
-    "ultra":  (0, 0,  0, 16, 14, 3, 0, 2, 0x7, 0x7),  # extreme A2-style ~0.18s max speed @ FR=7 (125Hz)
+    "fresh":  (3, 1,  3, 26, 22, 7, 0, 4, 0x7, 0x5),  # balanced partial (~0.40s, keep_black=0 -> 0% stationary red creep)
+    "snap":   (2, 1,  5, 21, 17, 5, 0, 3, 0x7, 0x6),  # fast ~0.34s active UI (reset=5 & keep_black=0 -> zero red!)
+    "hyper":  (3, 1,  4, 24, 15, 5, 0, 3, 0x7, 0x5),  # ~0.38s light partial
+    "ultra":  (0, 0,  0, 16, 16, 5, 0, 2, 0x7, 0x7),  # extreme A2-style ~0.18s max speed @ FR=7 (125Hz, dark on frame 1)
     "deep":   (6, 2, 14, 56, 24, 8, 3, 5, 0x6, 0x4),  # strongest erase (~1.5s)
     "simple": (0, 0,  0, 40, 22, 6, 0, 3, 0x4, 0x4),  # single-pulse + white clean
 }
@@ -441,7 +441,7 @@ class EPD_2in66_B:
         self.frame_rate_override = None
         self.border_mode = border if border in _BORDER_CODES else "hiz"
         self.border_code = _BORDER_CODES[self.border_mode]
-        self.polish_max_passes = max(0, min(2, int(polish_max_passes)))
+        self.polish_max_passes = max(0, min(5, int(polish_max_passes)))
 
         self._analog_warm = False
         self._loaded_lut = None
@@ -660,8 +660,23 @@ class EPD_2in66_B:
             self.send_data(_BORDER_CODES["black"])
             self.TurnOnDisplay(_UPDATE_PARTIAL_KEEP_ANALOG if self.keep_analog_in_partial else _UPDATE_PARTIAL_MODE2)
         elif mode == "red":
-            # Heavy red pigment needs ~1.5s at VSH2 (+5V) to rise vibrantly on the bezel
-            red_lut = self._build_border_only_lut(85, frame_rate_code=0x4)
+            # Physics-optimized Red bezel drive:
+            #   1) Black pre-lift (+15V, ~0.55s) clears White cap downward & lifts Red partway
+            #   2) Brief White drop (-15V, ~0.22s) drops fast Black while heavy Red lags high
+            #   3) VSH2 Red drive (+5V, ~1.15s) raises ONLY Red (V_th_R < 5V < V_th_B) to top!
+            pre_blk = self._build_border_only_lut(30, frame_rate_code=0x4)
+            self.set_lut(pre_blk)
+            self.send_command(0x3C)
+            self.send_data(_BORDER_CODES["black"])
+            self.TurnOnDisplay(_UPDATE_PARTIAL_KEEP_ANALOG)
+
+            drop_w = self._build_border_only_lut(12, frame_rate_code=0x4)
+            self.set_lut(drop_w)
+            self.send_command(0x3C)
+            self.send_data(_BORDER_CODES["white"])
+            self.TurnOnDisplay(_UPDATE_PARTIAL_KEEP_ANALOG)
+
+            red_lut = self._build_border_only_lut(64, frame_rate_code=0x4)
             self.set_lut(red_lut)
             self.send_command(0x3C)
             self.send_data(_BORDER_CODES["red"])
@@ -1028,8 +1043,8 @@ class EPD_2in66_B:
 
         if is_polish:
             self._last_partial_rect = (x0, y0, x1, y1)
-            if stage == 1 and self.polish_max_passes >= 2:
-                self._polish_stage = 2
+            if stage < self.polish_max_passes:
+                self._polish_stage = stage + 1
             else:
                 self._clear_unpolished_rect(x0, y0, x1, y1)
                 self._unpolished_rect = None
@@ -1084,8 +1099,9 @@ class EPD_2in66_B:
             return False
 
         x0, y0, x1, y1 = self._unpolished_rect
+        # Pass 1 sharpens black + scrubs white; Passes 2..5 use white-only lut_polish2 (zero red!)
         active_lut = self.lut_polish if stage == 1 else self.lut_polish2
-        self.last_partial_kind = "POLISH1" if stage == 1 else "POLISH2"
+        self.last_partial_kind = "POLISH" + str(stage)
 
         is_full_rect = (x0 == 0 and y0 == 0 and x1 == self.width and y1 == self.height)
         if not self.partial_mode:
@@ -1133,7 +1149,7 @@ class EPD_2in66_B:
             self.finish_partial(wait=True)
 
         # Prevent pixels that already received Polish Pass 1 from ever receiving Pass 1 again
-        if self._polish_stage == 2 and self._unpolished_rect is not None:
+        if self._polish_stage >= 2 and self._unpolished_rect is not None:
             ux0, uy0, ux1, uy1 = self._unpolished_rect
             self._clear_unpolished_rect(ux0, uy0, ux1, uy1)
             self._unpolished_rect = None
@@ -1303,18 +1319,18 @@ class EPD_2in66_B:
         all_black = bytes([0x00]) * frame_bytes
         all_white = bytes([0xFF]) * frame_bytes
 
-        w_blink_lut = build_polish_lut(
+        w_blink_lut = build_partial_lut(
             swap_polarity=self.partial_swap_polarity,
-            white_frames=26,
-            black_frames=0,
-            frame_rate_code=0x4,  # ~55Hz -> ~490ms white blink
+            shake_frames=4, shake_pairs=1, reset_frames=0,
+            white_frames=24, black_frames=0, finish_black=0,
+            keep_black=0, keep_white=3, frame_rate_code=0x4,
             vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
         )
         b_blink_lut = build_polish_lut(
             swap_polarity=self.partial_swap_polarity,
             white_frames=0,
-            black_frames=16,
-            frame_rate_code=0x4,  # ~55Hz -> ~310ms brief black blink (below red threshold!)
+            black_frames=14,
+            frame_rate_code=0x4,  # ~55Hz -> ~270ms brief black blink (below red threshold!)
             vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
         )
         final_w_lut = build_partial_lut(

@@ -201,8 +201,8 @@ class Display:
         idle_power_off_ms=3000,
         auto_polish=True,
         polish_passes=2,
-        polish_delay_ms=400,
-        polish2_delay_ms=650,
+        polish_delay_ms=40,
+        polish2_delay_ms=70,
         speed_preset="turbo260",
         baked_profile="fast",
         fresh_profile=None,
@@ -216,10 +216,10 @@ class Display:
         self.full_refresh_every = max(0, int(full_refresh_every))
         self.keep_analog = bool(keep_analog)
         self.idle_power_off_ms = max(500, int(idle_power_off_ms))
-        self.polish_passes = max(0, min(2, int(polish_passes))) if auto_polish else 0
+        self.polish_passes = max(0, min(5, int(polish_passes))) if auto_polish else 0
         self.auto_polish = self.polish_passes > 0
-        self.polish_delay_ms = max(50, int(polish_delay_ms))
-        self.polish2_delay_ms = max(50, int(polish2_delay_ms))
+        self.polish_delay_ms = max(0, int(polish_delay_ms))
+        self.polish2_delay_ms = max(0, int(polish2_delay_ms))
 
         if epd is None:
             self.epd = EPD_2in66_B(
@@ -272,8 +272,8 @@ class Display:
         self.epd.apply_speed_preset(preset)
 
     def set_polish_passes(self, passes):
-        """Set auto-polish pass count (0 = OFF, 1 = 1-Stage, 2 = 2-Stage)."""
-        n = max(0, min(2, int(passes)))
+        """Set auto-polish pass count (0 = OFF, 1..5 passes; passes 2..5 are white-only)."""
+        n = max(0, min(5, int(passes)))
         self.polish_passes = n
         self.auto_polish = n > 0
         self.epd.polish_max_passes = n
@@ -473,7 +473,7 @@ class Display:
         ran = False
         if self.mode != MODE_FAST:
             return False
-        limit = self.polish_passes if passes is None else max(0, min(2, int(passes)))
+        limit = self.polish_passes if passes is None else max(0, min(5, int(passes)))
         for _ in range(limit):
             if not self.epd.needs_polish():
                 break
@@ -895,12 +895,12 @@ class Menu:
     ROW_W = 280
 
     POP_X = 160
-    POP_Y = 14
+    POP_Y = 8
     POP_W = 130
-    POP_H = 124
+    POP_H = 134
     POP_SHADOW = 3
-    POP_ROW_TOP = POP_Y + 23
-    POP_ROW_STEP = 17
+    POP_ROW_TOP = POP_Y + 20
+    POP_ROW_STEP = 16
     POP_ROW_H = 15
 
     def __init__(self, display, items, title="MENU", footer=None):
@@ -1068,7 +1068,7 @@ class Menu:
         fb.text(item.label[:14], px + 8, py + 7, COLOR_BLACK)
         fb.hline(px + 6, py + 18, pw - 12, COLOR_BLACK)
 
-        for idx in range(min(5, len(item.options))):
+        for idx in range(min(6, len(item.options))):
             self._draw_popup_row(idx)
 
         self._draw_dotted_hline(px + 6, py + ph - 16, pw - 12)

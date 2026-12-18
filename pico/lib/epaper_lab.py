@@ -438,8 +438,8 @@ def run_polish_comparison(display, inputs=None, polish_item=None):
     margin = 4
     cols = [
         ("0-PASS", 0, "OFF"),
-        ("1-PASS", 1, "1-Stage"),
-        ("2-PASS", 2, "2-Stage"),
+        ("1-PASS", 1, "1x"),
+        ("2-PASS", 2, "2x"),
     ]
     prev_max = epd.polish_max_passes
     try:
@@ -508,7 +508,7 @@ def run_polish_comparison(display, inputs=None, polish_item=None):
         epd._polish_stage = 0
 
     chosen = _pick_calibration_choice(
-        display, inputs, ["P0", "P1", "P2"], initial_idx=display.polish_passes,
+        display, inputs, ["P0", "P1", "P2"], initial_idx=min(2, display.polish_passes),
         band_w=col_w, margin=margin, title="Polish Calib",
     )
     if chosen is not None:
@@ -610,7 +610,7 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         print("Speed ->", val)
 
     def on_polish(val):
-        passes = {"2-Stage": 2, "1-Stage": 1, "OFF": 0}[val]
+        passes = {"OFF": 0, "1x": 1, "2x": 2, "3x": 3, "4x": 4, "5x": 5}[val]
         display.set_polish_passes(passes)
         print("Auto Polish ->", val)
 
@@ -637,7 +637,7 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         print("Theme ->", val)
 
     speed_item = ChoiceItem("Speed", ["Ultra", "Turbo260", "Balanced", "Crisp", "Quality"], value="Turbo260", on_change=on_speed)
-    polish_item = ChoiceItem("Auto Polish", ["2-Stage", "1-Stage", "OFF"], value="2-Stage", on_change=on_polish)
+    polish_item = ChoiceItem("Auto Polish", ["OFF", "1x", "2x", "3x", "4x", "5x"], value="2x", on_change=on_polish)
     vcom_item = ChoiceItem("VCOM 0x2C", list(VCOM_MAP.keys()), value="-0.90V(24)", on_change=on_vcom)
     source_v_item = ChoiceItem("Source V", list(SOURCE_V_MAP.keys()), value="15.0V Std", on_change=on_source_v)
     fr_item = ChoiceItem("Frame rate", list(FR_MAP.keys()), value="Auto", on_change=on_fr)
@@ -687,7 +687,7 @@ def create_lab_menu(display, inputs=None, on_exit=None):
         p2_w += bg * 4
         if bg > 0 and display.polish_passes < 2:
             display.set_polish_passes(2)
-            polish_item.value = "2-Stage"
+            polish_item.value = "2x"
 
         # 4. Fix white ghosting / pale text (白残像・文字ぼけ対策)
         wg = easy_wht_ghost_item.index
@@ -718,7 +718,7 @@ def create_lab_menu(display, inputs=None, on_exit=None):
             white_f += 4
             if display.polish_passes < 2:
                 display.set_polish_passes(2)
-                polish_item.value = "2-Stage"
+                polish_item.value = "2x"
 
         display.epd.vcom = vcom_val
         display.epd._p1_w, display.epd._p1_b = p1_w, p1_b
@@ -764,7 +764,7 @@ def create_lab_menu(display, inputs=None, on_exit=None):
     def reset_all_defaults():
         display.reset_defaults()
         speed_item.value = "Turbo260"
-        polish_item.value = "2-Stage"
+        polish_item.value = "2x"
         vcom_item.value = "-0.90V(24)"
         source_v_item.value = "15.0V Std"
         fr_item.value = "Auto"
