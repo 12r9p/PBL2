@@ -157,7 +157,21 @@ def _clamp_rect(rect):
     return (x0, y0, x1 - x0, y1 - y0)
 
 
+_viper_has_ink = None
+if micropython is not None:
+    @micropython.viper
+    def _viper_has_ink(buf: ptr8, length: int) -> int:
+        i = 0
+        while i < length:
+            if buf[i] != 0xFF:
+                return 1
+            i += 1
+        return 0
+
+
 def _buffer_has_ink(buf):
+    if _viper_has_ink is not None:
+        return bool(_viper_has_ink(buf, len(buf)))
     for value in buf:
         if value != 0xFF:
             return True
@@ -528,9 +542,7 @@ class Display:
     # -----------------------------------------------------------------------
 
     def show_text(self, title, lines=(), footer=None, accent_red=False, force_full=False, clean=False):
-        """Render a clean titled text screen (pass clean=True for a ~3.8s pre-wipe)."""
-        if clean and self.mode == MODE_FAST and not accent_red and not force_full:
-            self.fast_clear()
+        """Render a clean titled text screen (renders canvas BEFORE wipe for zero blank pause)."""
         self.clear_canvas()
         use_red_title = accent_red or (self.mode == MODE_QUALITY)
         title_plane = self.red if use_red_title else self.canvas
@@ -545,14 +557,14 @@ class Display:
             self.canvas.hline(6, 132, self.width - 12, COLOR_BLACK)
             self.canvas.text(str(footer)[:35], 6, 139, COLOR_BLACK)
 
+        if clean and self.mode == MODE_FAST and not accent_red and not force_full:
+            self.fast_clear()
         self.flush(force_full=force_full)
 
     def show_qr(self, title, payload, lines=(), accent_red=False, force_full=False, clean=False):
-        """Render a landscape QR screen (pass clean=True for a ~3.8s pre-wipe)."""
+        """Render a landscape QR screen (computes QR matrix BEFORE wipe for zero white pause)."""
         from uQR import ERROR_CORRECT_M, QRCode
 
-        if clean and self.mode == MODE_FAST and not accent_red and not force_full:
-            self.fast_clear()
         self.clear_canvas()
         use_red_title = accent_red or (self.mode == MODE_QUALITY)
         title_plane = self.red if use_red_title else self.canvas
@@ -573,10 +585,12 @@ class Display:
                 if dark:
                     self.canvas.fill_rect(qr_x + x * scale, qr_y + y * scale, scale, scale, COLOR_BLACK)
 
+        if clean and self.mode == MODE_FAST and not accent_red and not force_full:
+            self.fast_clear()
         self.flush(force_full=force_full)
 
     def show_bitmap(self, black_data, red_data=None, force_full=False, clean=False):
-        """Render pre-rendered landscape bitmaps (raw bytes or base64 strings)."""
+        """Render pre-rendered landscape bitmaps (decodes BEFORE wipe for zero blank pause)."""
         if isinstance(black_data, str):
             black_bytes = binascii.a2b_base64(black_data)
         else:
@@ -595,15 +609,14 @@ class Display:
             if len(red_bytes) != expected:
                 raise ValueError("Invalid red bitmap size")
 
-        if clean and self.mode == MODE_FAST and not force_full and (red_bytes is None or not _buffer_has_ink(red_bytes)):
-            self.fast_clear()
-
         self.black_buf[:] = black_bytes
         if red_bytes is None:
             self.red.fill(COLOR_WHITE)
         else:
             self.red_buf[:] = red_bytes
 
+        if clean and self.mode == MODE_FAST and not force_full and (red_bytes is None or not _buffer_has_ink(red_bytes)):
+            self.fast_clear()
         self.flush(force_full=force_full)
 
 
@@ -1073,11 +1086,11 @@ class Menu:
     # -- Public control API --
 
     def show(self, force_full=False, clean=False):
-        """Render the menu onto the display and mark it visible."""
-        if clean and self.display.mode == MODE_FAST and not force_full:
-            self.display.fast_clear()
+        """Render the menu onto the display (prepares canvas BEFORE wipe for zero blank pause)."""
         self.visible = True
         self._render_canvas()
+        if clean and self.display.mode == MODE_FAST and not force_full:
+            self.display.fast_clear()
         self.display.flush(force_full=force_full)
         self._shown_epoch = self.display._content_epoch
 

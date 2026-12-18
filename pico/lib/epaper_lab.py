@@ -192,7 +192,6 @@ def run_source_v_calibration(display, inputs=None, source_v_item=None):
             fb.fill_rect(x0 + 6, 62, band_w - 12, 24, COLOR_BLACK)
             _partial_band(display, x0, band_w, luts[i])
 
-        time.sleep_ms(180)
         # Pass 2: erase right half of top block & bottom block + draw crisp text & mini QR
         for i, (name, vsh1, vsl, _) in enumerate(bands):
             x0 = i * band_w
@@ -260,7 +259,7 @@ def run_white_calibration(display, inputs=None):
             fb.text("GHOST?", x0 + 12, 74, COLOR_WHITE)
             _partial_band(display, x0, band_w, draw_lut)
 
-        time.sleep_ms(180)
+        ms_list = []
         for i, (name, wf, kw) in enumerate(bands):
             x0 = i * band_w
             lut = build_partial_lut(
@@ -273,11 +272,16 @@ def run_white_calibration(display, inputs=None):
             _draw_round_rect(fb, x0 + 6, 68, band_w - 12, 20)
             fb.text("Clean?", x0 + 13, 74, COLOR_BLACK)
             ms = _partial_band(display, x0, band_w, lut)
+            ms_list.append((x0, ms, kw))
+            print("White Calib {}: {} ms (w={}, kw={})".format(name, ms, wf, kw))
+        for x0, ms, kw in ms_list:
             fb.fill_rect(x0 + 4, 98, band_w - 8, 30, COLOR_WHITE)
             fb.text(str(ms) + "ms", x0 + 12, 102, COLOR_BLACK)
             fb.text("kw=" + str(kw), x0 + 14, 116, COLOR_BLACK)
-            _partial_band(display, x0, band_w, lut)
-            print("White Calib {}: {} ms (w={}, kw={})".format(name, ms, wf, kw))
+        display._sync_black((0, 96, LANDSCAPE_WIDTH, 34))
+        epd.lut = epd.lut_fresh
+        epd._loaded_lut = None
+        epd.display_partial(LANDSCAPE_HEIGHT - 130, 0, 34, LANDSCAPE_WIDTH)
     finally:
         epd.adaptive_partial = prev_adapt
         epd.lut = prev_lut
@@ -311,6 +315,7 @@ def run_black_calibration(display, inputs=None):
     ]
     try:
         epd.adaptive_partial = False
+        ms_list = []
         for i, (name, wf, bf, fin) in enumerate(bands):
             x0 = i * band_w
             lut = build_partial_lut(
@@ -331,9 +336,14 @@ def run_black_calibration(display, inputs=None):
             fb.fill_rect(x0 + 7, 98, 3, 12, COLOR_BLACK)
             fb.text(">Item", x0 + 14, 100, COLOR_BLACK)
             ms = _partial_band(display, x0, band_w, lut)
-            fb.text(str(ms) + "ms", x0 + 12, 118, COLOR_BLACK)
-            _partial_band(display, x0, band_w, lut)
+            ms_list.append((x0, ms))
             print("Black Calib {}: {} ms (b={}+{})".format(name, ms, bf, fin))
+        for x0, ms in ms_list:
+            fb.text(str(ms) + "ms", x0 + 12, 118, COLOR_BLACK)
+        display._sync_black((0, 115, LANDSCAPE_WIDTH, 16))
+        epd.lut = epd.lut_fresh
+        epd._loaded_lut = None
+        epd.display_partial(LANDSCAPE_HEIGHT - 131, 0, 16, LANDSCAPE_WIDTH)
     finally:
         epd.adaptive_partial = prev_adapt
         epd.lut = prev_lut
@@ -386,7 +396,6 @@ def run_vcom_calibration(display, inputs=None, vcom_item=None):
             fb.fill_rect(x0 + 6, 64, band_w - 12, 24, COLOR_BLACK)
             _partial_band(display, x0, band_w, luts[i])
 
-        time.sleep_ms(180)
         for i, (name, vc, _) in enumerate(bands):
             x0 = i * band_w
             half = (band_w - 12) // 2
@@ -451,7 +460,6 @@ def run_polish_comparison(display, inputs=None, polish_item=None):
             epd._unpolished_rect = None
             epd._polish_stage = 0
 
-        time.sleep_ms(180)
         for i, (label, passes, _) in enumerate(cols):
             x0 = margin + i * col_w
             fb.fill_rect(x0 + 8, 24, col_w - 16, 26, COLOR_WHITE)
