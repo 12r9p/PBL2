@@ -20,6 +20,14 @@ try:
     import gc
 except ImportError:
     gc = None
+try:
+    import micropython
+except ImportError:
+    micropython = None
+try:
+    import ustruct as struct
+except ImportError:
+    import struct
 
 from epaper_2in66_b import PARTIAL_PROFILES, SPEED_PRESETS, build_partial_lut
 from epaper_ui import (
@@ -990,6 +998,188 @@ def run_snake_game(display, inputs=None):
         display.set_polish_passes(prev_polish)
 
 
+_viper_decode_packbits = None
+if micropython is not None:
+    @micropython.viper
+    def _viper_decode_packbits(src: ptr8, src_len: int, dst: ptr8, dst_len: int) -> int:
+        si = 0
+        di = 0
+        while si < src_len and di < dst_len:
+            b = src[si]
+            si += 1
+            if b < 128:
+                cnt = b + 1
+                if si + cnt > src_len:
+                    cnt = src_len - si
+                if di + cnt > dst_len:
+                    cnt = dst_len - di
+                for _ in range(cnt):
+                    dst[di] = src[si]
+                    di += 1
+                    si += 1
+            else:
+                cnt = 257 - b
+                if si >= src_len:
+                    break
+                val = src[si]
+                si += 1
+                if di + cnt > dst_len:
+                    cnt = dst_len - di
+                for _ in range(cnt):
+                    dst[di] = val
+                    di += 1
+        return di
+
+
+def _decode_packbits(src, dst):
+    """Decode PackBits RLE payload into dst bytearray (Viper-accelerated on Pico)."""
+    if _viper_decode_packbits is not None:
+        return int(_viper_decode_packbits(src, len(src), dst, len(dst)))
+    si = 0
+    di = 0
+    src_len = len(src)
+    dst_len = len(dst)
+    while si < src_len and di < dst_len:
+        b = src[si]
+        si += 1
+        if b < 128:
+            cnt = min(b + 1, src_len - si, dst_len - di)
+            dst[di:di + cnt] = src[si:si + cnt]
+            di += cnt
+            si += cnt
+        else:
+            cnt = min(257 - b, dst_len - di)
+            if si >= src_len:
+                break
+            val = src[si]
+            si += 1
+            for _ in range(cnt):
+                dst[di] = val
+                di += 1
+    return di
+
+
+def _run_bad_apple_builtin_preview(display, inputs):
+    """Built-in silhouette animation preview shown when bad_apple.bin is not yet uploaded."""
+    fb = display.canvas
+    cx, cy = LANDSCAPE_WIDTH // 2, 62
+    step = 0
+    while True:
+        inv = (step // 4) & 1
+        bg = COLOR_BLACK if inv else COLOR_WHITE
+        fg = COLOR_WHITE if inv else COLOR_BLACK
+        fb.fill(bg)
+        # Expanding/pulsing bitten apple silhouette
+        r = 26 + (step % 4) * 4
+        r2 = r * r
+        bite_x = cx + r - 5
+        bite_y = cy - 4
+        for dy in range(-r, r + 1, 2):
+            y = cy + dy
+            for dx in range(-r, r + 1, 2):
+                if dx * dx + dy * dy <= r2:
+                    x = cx + dx
+                    if (x - bite_x) * (x - bite_x) + (y - bite_y) * (y - bite_y) > 144:
+                        fb.fill_rect(x, y, 2, 2, fg)
+        # Stem & leaf
+        fb.fill_rect(cx - 2, cy - r - 8, 4, 8, fg)
+        fb.fill_rect(cx + 2, cy - r - 10, 8, 4, fg)
+
+        fb.fill_rect(0, 114, LANDSCAPE_WIDTH, 38, COLOR_WHITE)
+        fb.hline(6, 114, LANDSCAPE_WIDTH - 12, COLOR_BLACK)
+        draw_text(fb, "bad_apple.bin が未転送です", 8, 118, COLOR_BLACK)
+        draw_text(fb, "convert_bad_apple.py --copy", 8, 134, COLOR_BLACK)
+        display.flush(_internal=True)
+        step += 1
+        if inputs is None:
+            if step >= 3:
+                return
+            continue
+        keys = inputs.poll()
+        if any(k in ("LEFT", "CENTER", "BOOTSEL") for k in keys):
+            return
+
+
+def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
+    """Stream and play EPV1 RLE Bad Apple!! video on Ultra (~0.19s / ~5fps) partial refresh."""
+    prev_preset = display.epd.speed_preset
+    prev_polish = display.polish_passes
+    prev_mode = display.mode
+
+    try:
+        display.set_mode(MODE_FAST)
+        display.set_speed_preset("ultra")
+        display.set_polish_passes(0)
+        _begin_calib_screen(display)
+
+        try:
+            fh = open(path, "rb")
+        except OSError:
+            print("Bad Apple: {} not found, playing built-in preview.".format(path))
+            _run_bad_apple_builtin_preview(display, inputs)
+            return
+
+        with fh:
+            hdr = fh.read(11)
+            if len(hdr) < 11:
+                display.show_text("Bad Apple エラー", ["ファイルが壊れています"], footer="◀/決定: 戻る")
+                return
+            magic, w, h, fps, frame_count = struct.unpack("<4sHHBH", hdr)
+            if magic != b"EPV1" or w != LANDSCAPE_WIDTH or h != LANDSCAPE_HEIGHT or frame_count == 0:
+                display.show_text("Bad Apple エラー", ["非対応のフォーマットです"], footer="◀/決定: 戻る")
+                return
+
+            frame_period_ms = max(1, 1000 // max(1, fps))
+            paused = False
+            played = 0
+            print("Bad Apple EPV1: {} frames @ {}fps (CENTER:Pause, LEFT:Exit)".format(frame_count, fps))
+
+            while True:
+                fh.seek(11)
+                for _ in range(frame_count):
+                    if inputs is not None:
+                        keys = inputs.poll()
+                        if any(k in ("LEFT", "BOOTSEL") for k in keys):
+                            return
+                        if "CENTER" in keys:
+                            paused = not paused
+                            print("Bad Apple:", "Paused" if paused else "Resumed")
+                        while paused:
+                            keys = inputs.poll()
+                            if any(k in ("LEFT", "BOOTSEL") for k in keys):
+                                return
+                            if "CENTER" in keys:
+                                paused = False
+                                print("Bad Apple: Resumed")
+                                break
+                            time.sleep_ms(20)
+                    else:
+                        if played >= 5:
+                            return
+
+                    len_bytes = fh.read(2)
+                    if len(len_bytes) < 2:
+                        break
+                    plen = struct.unpack("<H", len_bytes)[0]
+                    payload = fh.read(plen)
+                    if len(payload) < plen:
+                        break
+
+                    t0 = time.ticks_ms()
+                    _decode_packbits(payload, display.black_buf)
+                    display.red.fill(COLOR_WHITE)
+                    display.flush(_internal=True)
+                    played += 1
+
+                    elapsed = time.ticks_diff(time.ticks_ms(), t0)
+                    if elapsed < frame_period_ms:
+                        time.sleep_ms(frame_period_ms - elapsed)
+    finally:
+        display.set_mode(prev_mode)
+        display.set_speed_preset(prev_preset)
+        display.set_polish_passes(prev_polish)
+
+
 def show_system_info_screen(display, cfg, extra_lines=None, boot_ms=0):
     """Display system diagnostics: Wi-Fi/extra info, uptime, free RAM, timing & voltages."""
     up_s = max(0, time.ticks_diff(time.ticks_ms(), boot_ms) // 1000)
@@ -1566,6 +1756,7 @@ def create_product_ui(display, inputs=None, cfg=None, callbacks=None, settings_p
             ActionItem("仕上げ回数比較", tag="[比較]", on_select=lambda: _run_interactive_calib(lambda: run_polish_comparison(display, inputs, polish_item))),
             ActionItem("ビフォーアフター", tag="[体験]", on_select=lambda: _run_interactive_calib(lambda: run_before_after_demo(display, inputs))),
             ActionItem("スネークゲーム", tag="[遊]", on_select=lambda: _run_interactive_calib(lambda: run_snake_game(display, inputs))),
+            ActionItem("Bad Apple再生", tag="[動画]", on_select=lambda: _run_interactive_calib(lambda: run_bad_apple(display, inputs))),
             ActionItem("描画速度計測", tag="[計測]", on_select=lambda: run_speed_benchmark(display)),
             ActionItem("残像テスト", tag="[実行]", on_select=lambda: run_ghost_stress(display)),
         ],
