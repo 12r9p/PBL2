@@ -1197,14 +1197,14 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
             vcom=epd.vcom,
         )
 
-    # 3 live-switchable video LUTs (UP/DOWN cycles during playback!):
-    #   0: 10FPS Gray-Priority (~96ms)  - shallow gray stroke, fast & smooth, anti-red bias
-    #   1: 12FPS Max-Speed     (~80ms)  - lightest gray, highest framerate (~12.5fps)
-    #   2:  6FPS High-Contrast (~168ms) - deeper black & stronger white scrub
+    # 3 clean zero-idle-voltage (kb=0, kw=0) video LUTs (UP/DOWN cycles during playback!):
+    #   0: ULTRA (default, ~192ms / 5.2fps) - crispest silhouette, zero static flicker
+    #   1: FAST  (~136ms / 7.4fps)          - faster motion, zero static flicker
+    #   2: TURBO (~112ms / 8.9fps)          - lightest gray-priority speed mode
     video_modes = (
-        ("10FPS", _mk_video_lut(8, 6, 1, 2)),
-        ("12FPS", _mk_video_lut(6, 5, 1, 1)),
-        ("6FPS",  _mk_video_lut(15, 11, 2, 4)),
+        ("ULTRA", _mk_video_lut(14, 10, 0, 0)),
+        ("FAST",  _mk_video_lut(10, 7, 0, 0)),
+        ("TURBO", _mk_video_lut(8, 6, 0, 0)),
     )
     mode_idx = 0
 
