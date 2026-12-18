@@ -71,15 +71,30 @@ _DISPLAY_OPTION_PARTIAL = bytes((0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x00, 0x00,
 #   - Group 3 (FR=4 ~55Hz): isolated post-drive black sharpening (finish_black on
 #     LUT2, tiny keep_black on LUT0) paired with keep_white (VSL on LUT1/LUT3) so
 #     white background self-cleans faint black traces on every update.
+_BORDER_CODES = {
+    "hiz":   0x80,  # Floating (Hi-Z) - zero border flicker during partial updates
+    "white": 0x60,  # Fix VSL (-15V)  - crisp white bezel border
+    "black": 0x50,  # Fix VSH1 (+15V) - black bezel border
+    "red":   0x70,  # Fix VSH2 (+5V)  - red bezel border (3-color BWR panel)
+}
+
 PARTIAL_PROFILES = {
     "clean":  (5, 2, 10, 42, 22, 7, 2, 4, 0x6, 0x4),  # crisp black & bright white (~1.15s)
     "fast":   (4, 2,  8, 34, 20, 6, 2, 4, 0x6, 0x4),  # strong erase for baked pixels (~0.85s)
     "turbo":  (4, 1,  6, 28, 18, 6, 2, 3, 0x6, 0x4),  # balanced sub-second (~0.68s)
-    "fresh":  (3, 1,  3, 26, 22, 7, 2, 4, 0x7, 0x5),  # tuned for partial-drawn pixels (~0.40s, zero red + pairs with polish -> B1 depth)
+    "fresh":  (3, 1,  3, 26, 22, 7, 2, 4, 0x7, 0x5),  # balanced partial (~0.40s, zero red + pairs with polish)
+    "snap":   (0, 0,  0, 21, 19, 5, 2, 3, 0x7, 0x6),  # ultra-fast ~0.27s active UI (pairs with 2-stage polish!)
     "hyper":  (3, 1,  4, 24, 15, 5, 2, 3, 0x7, 0x5),  # ~0.38s light partial
     "ultra":  (2, 1,  2, 20, 14, 4, 2, 2, 0x7, 0x6),  # ~0.30s extreme-speed UI
     "deep":   (6, 2, 14, 56, 24, 8, 3, 5, 0x6, 0x4),  # strongest erase (~1.5s)
     "simple": (0, 0,  0, 40, 22, 6, 0, 3, 0x4, 0x4),  # single-pulse + white clean
+}
+
+# Paired speed presets: (fresh_profile, p1_white, p1_black, p2_white, p2_black, polish_fr)
+SPEED_PRESETS = {
+    "turbo260": ("snap",  14, 7, 14, 3, 0x6),  # ~270ms nav + 2x ~160ms polish (total black ~340ms, zero red)
+    "balanced": ("fresh", 16, 5, 14, 2, 0x5),  # ~400ms nav + 2x ~210ms polish (B1 depth, zero red)
+    "crisp":    ("turbo", 14, 4, 12, 0, 0x5),  # ~650ms nav + white-focused polish
 }
 
 
@@ -302,6 +317,8 @@ _viper_erases_baked = None
 _viper_commit_partial = None
 _viper_invert_copy = None
 _viper_mark_unpolished = None
+_viper_pack_rect = None
+_viper_pack_rect_xor = None
 
 if micropython is not None:
     @micropython.viper
@@ -358,14 +375,43 @@ if micropython is not None:
             dst[i] = src[i] ^ 0xFF
             i += 1
 
+    @micropython.viper
+    def _viper_pack_rect(src: ptr8, dst: ptr8, bytes_per_row: int,
+                         start_byte: int, row_bytes: int, y0: int, y1: int):
+        out = 0
+        for row in range(y0, y1):
+            offset = row * bytes_per_row + start_byte
+            end = offset + row_bytes
+            i = offset
+            while i < end:
+                dst[out] = src[i]
+                out += 1
+                i += 1
+
+    @micropython.viper
+    def _viper_pack_rect_xor(src: ptr8, mask: ptr8, dst: ptr8, bytes_per_row: int,
+                             start_byte: int, row_bytes: int, y0: int, y1: int):
+        out = 0
+        for row in range(y0, y1):
+            offset = row * bytes_per_row + start_byte
+            end = offset + row_bytes
+            i = offset
+            while i < end:
+                dst[out] = src[i] ^ mask[i]
+                out += 1
+                i += 1
+
 
 class EPD_2in66_B:
     def __init__(self, partial_swap_polarity=False, partial_profile="clean",
                  partial_frames=None, partial_repeats=None,
                  spi_baudrate=20_000_000, keep_analog_in_partial=False,
                  adaptive_partial=False, baked_erase_profile="fast",
-                 fresh_partial_profile="fresh", vcom=0x24,
-                 polish_white_frames=18, polish_black_frames=6):
+                 fresh_partial_profile="snap", vgh=0x17, vsh1=0x41, vsh2=0xB0,
+                 vsl=0x32, vcom=0x24, speed_preset="turbo260",
+                 polish_white_frames=None, polish_black_frames=None,
+                 polish2_white_frames=None, polish2_black_frames=None,
+                 polish_max_passes=2, border="hiz"):
         self.reset_pin = Pin(RST_PIN, Pin.OUT)
 
         self.busy_pin = Pin(BUSY_PIN, Pin.IN, Pin.PULL_UP)
@@ -374,36 +420,39 @@ class EPD_2in66_B:
         self.height = EPD_HEIGHT
         self.partial_swap_polarity = partial_swap_polarity
         self.partial_profile = partial_profile
+        self.baked_profile = baked_erase_profile
         self.keep_analog_in_partial = keep_analog_in_partial
         self.adaptive_partial = adaptive_partial
+        self.vgh = vgh
+        self.vsh1 = vsh1
+        self.vsh2 = vsh2
+        self.vsl = vsl
+        self.vcom = vcom
+        self.frame_rate_override = None
+        self.border_mode = border if border in _BORDER_CODES else "hiz"
+        self.border_code = _BORDER_CODES[self.border_mode]
+        self.polish_max_passes = max(0, min(2, int(polish_max_passes)))
+
         self._analog_warm = False
         self._loaded_lut = None
         self._pending_partial = None
         self._pending_is_polish = False
+        self._pending_polish_stage = 0
+        self._polish_stage = 0
         self.last_partial_kind = partial_profile
-        self.lut = build_partial_lut(
-            swap_polarity=partial_swap_polarity,
-            profile=partial_profile,
-            frames=partial_frames,
-            repeats=partial_repeats,
-            vcom=vcom,
-        )
-        self.lut_baked = build_partial_lut(
-            swap_polarity=partial_swap_polarity,
-            profile=baked_erase_profile,
-            vcom=vcom,
-        )
-        self.lut_fresh = build_partial_lut(
-            swap_polarity=partial_swap_polarity,
-            profile=fresh_partial_profile,
-            vcom=vcom,
-        )
-        self.lut_polish = build_polish_lut(
-            swap_polarity=partial_swap_polarity,
-            white_frames=polish_white_frames,
-            black_frames=polish_black_frames,
-            vcom=vcom,
-        )
+
+        preset = SPEED_PRESETS.get(speed_preset, SPEED_PRESETS["turbo260"])
+        self.speed_preset = speed_preset if speed_preset in SPEED_PRESETS else "turbo260"
+        self.fresh_profile = fresh_partial_profile if fresh_partial_profile is not None else preset[0]
+        self._p1_w = preset[1] if polish_white_frames is None else int(polish_white_frames)
+        self._p1_b = preset[2] if polish_black_frames is None else int(polish_black_frames)
+        self._p2_w = preset[3] if polish2_white_frames is None else int(polish2_white_frames)
+        self._p2_b = preset[4] if polish2_black_frames is None else int(polish2_black_frames)
+        self._polish_fr = preset[5]
+
+        self._partial_frames = partial_frames
+        self._partial_repeats = partial_repeats
+        self._rebuild_all_luts()
 
         self.spi = SPI(1)
         self.spi.init(baudrate=spi_baudrate)
@@ -412,6 +461,8 @@ class EPD_2in66_B:
         frame_bytes = self.height * self.width // 8
         self.buffer_black = bytearray(frame_bytes)
         self.buffer_red = bytearray(frame_bytes)
+        self._tx_buf = bytearray(frame_bytes)
+        self._tx_mv = memoryview(self._tx_buf)
         self.imageblack = framebuf.FrameBuffer(self.buffer_black, self.width, self.height, framebuf.MONO_HLSB)
         self.imagered = framebuf.FrameBuffer(self.buffer_red, self.width, self.height, framebuf.MONO_HLSB)
         self.imageblack.fill(0xff)
@@ -422,7 +473,7 @@ class EPD_2in66_B:
         # Bitmask of pixels whose black state was laid down by a full 20s refresh (1 = full-baked black).
         # Erasing full-baked black takes a stronger pulse than erasing partial-drawn black.
         self._full_baked_black = bytearray(frame_bytes)
-        # Bitmask of pixels flipped during partial updates that have not yet received a polish pulse.
+        # Bitmask of pixels flipped during partial updates that have not yet finished polish passes.
         self._unpolished_mask = bytearray(frame_bytes)
         self._unpolished_rect = None
         self._last_partial_rect = None
@@ -432,6 +483,84 @@ class EPD_2in66_B:
         self.partial_full_refresh_limit = 5
         self.red_plane_visible = False
         self.init()
+
+    def _rebuild_all_luts(self):
+        fr_ovr = self.frame_rate_override
+        p_fr = self._polish_fr if fr_ovr is None else fr_ovr
+        self.lut = build_partial_lut(
+            swap_polarity=self.partial_swap_polarity,
+            profile=self.partial_profile,
+            frames=self._partial_frames,
+            repeats=self._partial_repeats,
+            frame_rate_code=fr_ovr,
+            vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
+        )
+        self.lut_baked = build_partial_lut(
+            swap_polarity=self.partial_swap_polarity,
+            profile=self.baked_profile,
+            vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
+        )
+        self.lut_fresh = build_partial_lut(
+            swap_polarity=self.partial_swap_polarity,
+            profile=self.fresh_profile,
+            frame_rate_code=fr_ovr,
+            vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
+        )
+        self.lut_polish = build_polish_lut(
+            swap_polarity=self.partial_swap_polarity,
+            white_frames=self._p1_w,
+            black_frames=self._p1_b,
+            frame_rate_code=p_fr,
+            vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
+        )
+        self.lut_polish2 = build_polish_lut(
+            swap_polarity=self.partial_swap_polarity,
+            white_frames=self._p2_w,
+            black_frames=self._p2_b,
+            frame_rate_code=p_fr,
+            vgh=self.vgh, vsh1=self.vsh1, vsh2=self.vsh2, vsl=self.vsl, vcom=self.vcom,
+        )
+        self._loaded_lut = None
+
+    def apply_speed_preset(self, name):
+        """Switch paired fresh + 2-stage polish preset ('turbo260', 'balanced', 'crisp')."""
+        if name not in SPEED_PRESETS:
+            raise ValueError("Unknown speed preset: " + str(name))
+        preset = SPEED_PRESETS[name]
+        self.speed_preset = name
+        self.fresh_profile = preset[0]
+        self._p1_w, self._p1_b = preset[1], preset[2]
+        self._p2_w, self._p2_b = preset[3], preset[4]
+        self._polish_fr = preset[5]
+        self.frame_rate_override = None
+        self._rebuild_all_luts()
+
+    def set_voltages(self, vsh1=None, vsl=None, vcom=None, vgh=None):
+        """Live-update SSD1680 source/VCOM voltages and rebuild all active LUTs."""
+        if vsh1 is not None:
+            self.vsh1 = int(vsh1) & 0xFF
+        if vsl is not None:
+            self.vsl = int(vsl) & 0xFF
+        if vcom is not None:
+            self.vcom = int(vcom) & 0xFF
+        if vgh is not None:
+            self.vgh = int(vgh) & 0xFF
+        self._rebuild_all_luts()
+
+    def set_frame_rate(self, fr_code):
+        """Override main frame rate code (0x4..0x7, or None for preset default)."""
+        self.frame_rate_override = None if fr_code is None else (int(fr_code) & 0x07)
+        self._rebuild_all_luts()
+
+    def set_border(self, mode):
+        """Set bezel border waveform ('hiz', 'white', 'black', 'red')."""
+        if mode not in _BORDER_CODES:
+            raise ValueError("Border must be one of: hiz, white, black, red")
+        self.border_mode = mode
+        self.border_code = _BORDER_CODES[mode]
+        if self._analog_warm and self._pending_partial is None:
+            self.send_command(0x3C)
+            self.send_data(self.border_code)
 
     def set_partial_waveform(self, swap_polarity=False, profile="clean",
                              shake_frames=None, shake_pairs=None,
@@ -600,13 +729,23 @@ class EPD_2in66_B:
             if not invert:
                 self.send_data1(source)
                 return
-            payload = bytearray(len(source))
+            if _viper_invert_copy is not None:
+                _viper_invert_copy(source, self._tx_buf, len(source))
+                self.send_data1(self._tx_buf)
+                return
+            payload = self._tx_buf
             for idx, value in enumerate(source):
                 payload[idx] = (~value) & 0xFF
             self.send_data1(payload)
             return
 
-        payload = bytearray((y1 - y0) * row_bytes)
+        total = (y1 - y0) * row_bytes
+        if not invert and _viper_pack_rect is not None:
+            _viper_pack_rect(source, self._tx_buf, bytes_per_row, start_byte, row_bytes, y0, y1)
+            self.send_data1(self._tx_mv[:total])
+            return
+
+        payload = self._tx_buf
         out_index = 0
         if not invert:
             for row in range(y0, y1):
@@ -619,7 +758,7 @@ class EPD_2in66_B:
                 for column in range(row_bytes):
                     payload[out_index] = (~source[offset + column]) & 0xFF
                     out_index += 1
-        self.send_data1(payload)
+        self.send_data1(self._tx_mv[:total])
 
     def _prepare_partial_controller(self, lut=None):
         """Wake controller analog rails and load the custom partial LUT without drawing."""
@@ -632,8 +771,8 @@ class EPD_2in66_B:
         self.send_command(0x37)
         self.send_data1(_DISPLAY_OPTION_PARTIAL)
 
-        self.send_command(0x3C)  # Border waveform: floating (Hi-Z) to stop border flicker
-        self.send_data(0x80)
+        self.send_command(0x3C)  # Border waveform (default Hi-Z 0x80)
+        self.send_data(self.border_code)
 
         # Enable clock + analog ONLY (0xC0); do not trigger a display refresh here.
         self.TurnOnDisplay(_UPDATE_PREPARE_ANALOG)
@@ -665,19 +804,18 @@ class EPD_2in66_B:
         """Non-blocking check: True while the SSD1680 controller is actively driving the panel."""
         return self.busy_pin.value() == 1
 
-    def configure_polish_waveform(self, white_frames=18, black_frames=6,
-                                  frame_rate_code=0x5, swap_polarity=None, vcom=0x24):
-        """Configure the post-partial polish LUT used by start_polish()/polish()."""
-        if swap_polarity is None:
-            swap_polarity = self.partial_swap_polarity
-        self.lut_polish = build_polish_lut(
-            swap_polarity=swap_polarity,
-            white_frames=white_frames,
-            black_frames=black_frames,
-            frame_rate_code=frame_rate_code,
-            vcom=vcom,
-        )
-        self._loaded_lut = None
+    def configure_polish_waveform(self, white_frames=14, black_frames=7,
+                                  white2_frames=14, black2_frames=3,
+                                  frame_rate_code=0x6, swap_polarity=None, vcom=None):
+        """Configure the 1- or 2-stage post-partial polish LUTs."""
+        if swap_polarity is not None:
+            self.partial_swap_polarity = swap_polarity
+        if vcom is not None:
+            self.vcom = int(vcom) & 0xFF
+        self._p1_w, self._p1_b = int(white_frames), int(black_frames)
+        self._p2_w, self._p2_b = int(white2_frames), int(black2_frames)
+        self._polish_fr = int(frame_rate_code) & 0x07
+        self._rebuild_all_luts()
 
     def _write_plane_xor(self, command, source, mask, x0, y0, x1, y1):
         bytes_per_row = self.width // 8
@@ -687,7 +825,13 @@ class EPD_2in66_B:
         self.SetCursor(start_byte, y0)
         self.send_command(command)
 
-        payload = bytearray((y1 - y0) * row_bytes)
+        total = (y1 - y0) * row_bytes
+        if _viper_pack_rect_xor is not None:
+            _viper_pack_rect_xor(source, mask, self._tx_buf, bytes_per_row, start_byte, row_bytes, y0, y1)
+            self.send_data1(self._tx_mv[:total])
+            return
+
+        payload = self._tx_buf
         out_index = 0
         for row in range(y0, y1):
             offset = row * bytes_per_row + start_byte
@@ -695,7 +839,7 @@ class EPD_2in66_B:
                 idx = offset + col
                 payload[out_index] = source[idx] ^ mask[idx]
                 out_index += 1
-        self.send_data1(payload)
+        self.send_data1(self._tx_mv[:total])
 
     def _clear_unpolished_rect(self, x0, y0, x1, y1):
         bytes_per_row = self.width // 8
@@ -714,13 +858,22 @@ class EPD_2in66_B:
             ux0, uy0, ux1, uy1 = self._unpolished_rect
             self._unpolished_rect = (min(ux0, x0), min(uy0, y0), max(ux1, x1), max(uy1, y1))
 
+    def pending_polish_pass(self):
+        """Return next polish pass number (1 or 2), or 0 if no polish is pending."""
+        if (
+            self.polish_max_passes <= 0
+            or self._polish_stage <= 0
+            or self._polish_stage > self.polish_max_passes
+            or self._unpolished_rect is None
+            or not self._has_full_frame
+            or self.red_plane_visible
+        ):
+            return 0
+        return self._polish_stage
+
     def needs_polish(self):
         """Return True if newly changed partial pixels are waiting for a polish pass."""
-        return (
-            self._unpolished_rect is not None
-            and self._has_full_frame
-            and not self.red_plane_visible
-        )
+        return self.pending_polish_pass() > 0
 
     def finish_partial(self, wait=True):
         """Finalize a non-blocking start_partial() or start_polish() once idle."""
@@ -733,13 +886,19 @@ class EPD_2in66_B:
 
         x0, y0, x1, y1 = self._pending_partial
         is_polish = self._pending_is_polish
+        stage = self._pending_polish_stage
         self._pending_partial = None
         self._pending_is_polish = False
+        self._pending_polish_stage = 0
 
         if is_polish:
-            self._clear_unpolished_rect(x0, y0, x1, y1)
-            self._unpolished_rect = None
             self._last_partial_rect = (x0, y0, x1, y1)
+            if stage == 1 and self.polish_max_passes >= 2:
+                self._polish_stage = 2
+            else:
+                self._clear_unpolished_rect(x0, y0, x1, y1)
+                self._unpolished_rect = None
+                self._polish_stage = 0
             return True
 
         bytes_per_row = self.width // 8
@@ -772,6 +931,8 @@ class EPD_2in66_B:
                         any_changed = 1
         if any_changed:
             self._expand_unpolished_rect(x0, y0, x1, y1)
+            if self.polish_max_passes > 0:
+                self._polish_stage = 1
         self._last_partial_rect = (x0, y0, x1, y1)
 
         self.partial_update_count += 1
@@ -779,20 +940,17 @@ class EPD_2in66_B:
             self.display()
         return True
 
-    def start_polish(self):
-        """Non-blocking flash-free polish pass (~0.24s) over newly changed pixels only.
-
-        Reinforces newly-drawn black pixels (+15V) and scrubs newly-erased white
-        pixels (-15V) ONCE while leaving every untouched pixel at 0V.
-        """
+    def start_polish(self, pass_num=None):
+        """Non-blocking flash-free polish pass (~0.16s) over newly changed pixels only."""
         if self._pending_partial is not None:
             self.finish_partial(wait=True)
-        if not self.needs_polish():
+        stage = self.pending_polish_pass() if pass_num is None else int(pass_num)
+        if stage <= 0 or self._unpolished_rect is None or not self._has_full_frame or self.red_plane_visible:
             return False
 
         x0, y0, x1, y1 = self._unpolished_rect
-        active_lut = self.lut_polish
-        self.last_partial_kind = "POLISH"
+        active_lut = self.lut_polish if stage == 1 else self.lut_polish2
+        self.last_partial_kind = "POLISH1" if stage == 1 else "POLISH2"
 
         if not self.partial_mode:
             self.init_partial(lut=active_lut)
@@ -804,11 +962,10 @@ class EPD_2in66_B:
                 self._loaded_lut = active_lut
             if self._last_partial_rect is not None:
                 px0, py0, px1, py1 = self._last_partial_rect
-                self._write_plane(0x26, self._displayed_black, px0, py0, px1, py1, invert=False)
-                self._write_plane(0x24, self._displayed_black, px0, py0, px1, py1, invert=False)
+                if not (px0 >= x0 and py0 >= y0 and px1 <= x1 and py1 <= y1):
+                    self._write_plane(0x26, self._displayed_black, px0, py0, px1, py1, invert=False)
+                    self._write_plane(0x24, self._displayed_black, px0, py0, px1, py1, invert=False)
 
-        # Flip ONLY unpolished bits in 0x26 (OLD) so ONLY changed pixels hit LUT1/LUT2;
-        # untouched pixels keep OLD == NEW and receive 0V (LUT0/LUT3).
         self._write_plane_xor(0x26, self._displayed_black, self._unpolished_mask, x0, y0, x1, y1)
         self._write_plane(0x24, self._displayed_black, x0, y0, x1, y1, invert=False)
 
@@ -819,11 +976,12 @@ class EPD_2in66_B:
         self.send_command(0x20)
         self._pending_partial = (x0, y0, x1, y1)
         self._pending_is_polish = True
+        self._pending_polish_stage = stage
         return True
 
-    def polish(self):
+    def polish(self, pass_num=None):
         """Blocking wrapper over start_polish() + finish_partial()."""
-        if self.start_polish():
+        if self.start_polish(pass_num=pass_num):
             self.finish_partial(wait=True)
             return True
         return False
@@ -837,6 +995,13 @@ class EPD_2in66_B:
         """
         if self._pending_partial is not None:
             self.finish_partial(wait=True)
+
+        # Prevent pixels that already received Polish Pass 1 from ever receiving Pass 1 again
+        if self._polish_stage == 2 and self._unpolished_rect is not None:
+            ux0, uy0, ux1, uy1 = self._unpolished_rect
+            self._clear_unpolished_rect(ux0, uy0, ux1, uy1)
+            self._unpolished_rect = None
+            self._polish_stage = 0
 
         if not self._has_full_frame:
             self.display()
@@ -870,8 +1035,9 @@ class EPD_2in66_B:
                 self._loaded_lut = active_lut
             if self._last_partial_rect is not None:
                 px0, py0, px1, py1 = self._last_partial_rect
-                self._write_plane(0x26, self._displayed_black, px0, py0, px1, py1, invert=False)
-                self._write_plane(0x24, self._displayed_black, px0, py0, px1, py1, invert=False)
+                if not (px0 >= x0 and py0 >= y0 and px1 <= x1 and py1 <= y1):
+                    self._write_plane(0x26, self._displayed_black, px0, py0, px1, py1, invert=False)
+                    self._write_plane(0x24, self._displayed_black, px0, py0, px1, py1, invert=False)
 
         self._write_plane(0x26, self._displayed_black, x0, y0, x1, y1, invert=False)
         self._write_plane(0x24, self.buffer_black, x0, y0, x1, y1, invert=False)
@@ -897,6 +1063,8 @@ class EPD_2in66_B:
         print('init')
         self._pending_partial = None
         self._pending_is_polish = False
+        self._pending_polish_stage = 0
+        self._polish_stage = 0
         self.partial_mode = False
         self.partial_update_count = 0
         self._last_partial_rect = None
@@ -970,6 +1138,7 @@ class EPD_2in66_B:
         self._has_full_frame = True
         self.red_plane_visible = red_plane_visible
         self._unpolished_rect = None
+        self._polish_stage = 0
         for i in range(len(self._unpolished_mask)):
             self._unpolished_mask[i] = 0
 
@@ -1000,6 +1169,7 @@ class EPD_2in66_B:
             self._full_baked_black[i] = baked_fill
             self._unpolished_mask[i] = 0
         self._unpolished_rect = None
+        self._polish_stage = 0
         self._has_full_frame = True
         self.red_plane_visible = fill_red != 0xff
 

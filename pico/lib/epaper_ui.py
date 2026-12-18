@@ -186,9 +186,12 @@ class Display:
         keep_analog=True,
         idle_power_off_ms=3000,
         auto_polish=True,
-        polish_delay_ms=550,
+        polish_passes=2,
+        polish_delay_ms=400,
+        polish2_delay_ms=650,
+        speed_preset="turbo260",
         baked_profile="fast",
-        fresh_profile="fresh",
+        fresh_profile=None,
         vcom=0x24,
     ):
         self.width = LANDSCAPE_WIDTH
@@ -199,8 +202,10 @@ class Display:
         self.full_refresh_every = max(0, int(full_refresh_every))
         self.keep_analog = bool(keep_analog)
         self.idle_power_off_ms = max(500, int(idle_power_off_ms))
-        self.auto_polish = bool(auto_polish)
+        self.polish_passes = max(0, min(2, int(polish_passes))) if auto_polish else 0
+        self.auto_polish = self.polish_passes > 0
         self.polish_delay_ms = max(50, int(polish_delay_ms))
+        self.polish2_delay_ms = max(50, int(polish2_delay_ms))
 
         if epd is None:
             self.epd = EPD_2in66_B(
@@ -209,12 +214,15 @@ class Display:
                 adaptive_partial=True,
                 baked_erase_profile=baked_profile,
                 fresh_partial_profile=fresh_profile,
+                speed_preset=speed_preset,
+                polish_max_passes=self.polish_passes,
                 vcom=vcom,
             )
         else:
             self.epd = epd
             self.epd.keep_analog_in_partial = self.keep_analog
             self.epd.adaptive_partial = True
+            self.epd.polish_max_passes = self.polish_passes
 
         # Display manages periodic clean refreshes (via white_start when enabled)
         # so the low-level driver does not silently bake black pixels mid-session.
@@ -243,6 +251,33 @@ class Display:
         if theme not in (THEME_LIGHT, THEME_DARK):
             raise ValueError("theme must be 'light' or 'dark'")
         self.theme = theme
+
+    def set_speed_preset(self, preset):
+        """Switch paired partial/polish preset ('turbo260', 'balanced', 'crisp')."""
+        self.wait_idle()
+        self.epd.apply_speed_preset(preset)
+
+    def set_polish_passes(self, passes):
+        """Set auto-polish pass count (0 = OFF, 1 = 1-Stage, 2 = 2-Stage)."""
+        n = max(0, min(2, int(passes)))
+        self.polish_passes = n
+        self.auto_polish = n > 0
+        self.epd.polish_max_passes = n
+
+    def set_voltages(self, vsh1=None, vsl=None, vcom=None):
+        """Live-update SSD1680 driving voltages (VSH1/VSL/VCOM)."""
+        self.wait_idle()
+        self.epd.set_voltages(vsh1=vsh1, vsl=vsl, vcom=vcom)
+
+    def set_frame_rate(self, fr_code):
+        """Override partial/polish frame rate code (0x5..0x7, or None for preset)."""
+        self.wait_idle()
+        self.epd.set_frame_rate(fr_code)
+
+    def set_border(self, mode):
+        """Change bezel border color ('hiz', 'white', 'black', 'red')."""
+        self.wait_idle()
+        self.epd.set_border(mode)
 
     def clear_canvas(self):
         """Fill both black and red landscape canvases with white (blank)."""
@@ -379,19 +414,25 @@ class Display:
         self._render_dirty = True
         self._last_activity_ms = time.ticks_ms()
 
-    def polish(self):
-        """Immediately run a flash-free polish pass over newly changed pixels."""
+    def polish(self, passes=None):
+        """Immediately run pending flash-free polish pass(es) over changed pixels."""
         self.wait_idle()
-        if self.mode == MODE_FAST and self.epd.needs_polish():
-            ok = self.epd.polish()
-            self._last_activity_ms = time.ticks_ms()
-            return ok
-        return False
+        ran = False
+        if self.mode != MODE_FAST:
+            return False
+        limit = self.polish_passes if passes is None else max(0, min(2, int(passes)))
+        for _ in range(limit):
+            if not self.epd.needs_polish():
+                break
+            if self.epd.polish():
+                ran = True
+                self._last_activity_ms = time.ticks_ms()
+        return ran
 
     def tick(self):
-        """Service non-blocking partial refreshes, idle polish, and analog power-down.
+        """Service non-blocking partial refreshes, 2-stage polish, and analog power-down.
 
-        Call this periodically from the main loop (e.g. every 5-20 ms).
+        Call this periodically from the main loop (e.g. every 2-10 ms).
         """
         # 1. Draw the next frame into the back-buffer canvas while SSD1680 is busy
         if self._pending_dirty is not None and self._render_dirty:
@@ -411,18 +452,20 @@ class Display:
             self.flush(rect=rect, async_update=True, _internal=True)
             return
 
-        # 4. Quietly polish newly changed pixels once the user pauses (~0.24s, flash-free)
+        # 4. Quietly run 2-stage progressive Auto Polish once the user pauses
         if (
             self.auto_polish
             and self.mode == MODE_FAST
-            and self.epd.needs_polish()
             and self.epd._pending_partial is None
             and not self.epd.is_busy()
-            and time.ticks_diff(time.ticks_ms(), self._last_activity_ms) >= self.polish_delay_ms
         ):
-            self.epd.start_polish()
-            self._last_activity_ms = time.ticks_ms()
-            return
+            next_pass = self.epd.pending_polish_pass()
+            if next_pass > 0:
+                delay = self.polish_delay_ms if next_pass == 1 else self.polish2_delay_ms
+                if time.ticks_diff(time.ticks_ms(), self._last_activity_ms) >= delay:
+                    self.epd.start_polish(pass_num=next_pass)
+                    self._last_activity_ms = time.ticks_ms()
+                    return
 
         # 5. Safely power down analog rails after burst inactivity
         if (
@@ -434,10 +477,11 @@ class Display:
             self.epd.power_off_analog()
 
     def sleep(self):
-        """Flush pending work, run final polish if needed, and enter deep sleep."""
+        """Flush pending work, run pending polish passes if needed, and enter deep sleep."""
         self.wait_idle()
-        if self.auto_polish and self.mode == MODE_FAST and self.epd.needs_polish():
-            self.epd.polish()
+        if self.auto_polish and self.mode == MODE_FAST:
+            while self.epd.needs_polish():
+                self.epd.polish()
         self.epd.sleep()
 
     # -----------------------------------------------------------------------

@@ -48,88 +48,9 @@ except ImportError:
 
 
 PICO_KB_DEMO = """\
-import utime
-from epaper_ui import (
-    ActionItem,
-    ButtonInput,
-    ChoiceItem,
-    Display,
-    MODE_FAST,
-    MODE_QUALITY,
-    Menu,
-    ToggleItem,
-)
+from epaper_lab import run_lab
 
-display = Display(mode=MODE_FAST)
-inputs = ButtonInput(enable_serial=True)
-running = [True]
-
-
-def on_mode(val):
-    display.set_mode(MODE_FAST if val == "FAST" else MODE_QUALITY)
-    print("Refresh mode ->", display.mode)
-
-
-def show_qr_demo():
-    display.show_qr(
-        "QR PREVIEW",
-        "https://pbl.s-t.work/#demo",
-        ["Keyboard control", "Auto-polish ON", "LEFT: back to menu"],
-    )
-
-
-def show_info():
-    display.show_text(
-        "Device Info",
-        [
-            "Panel: 2.66-B (SSD1680)",
-            "Mode: " + display.mode.upper(),
-            "Auto-polish: ON",
-            "Input: USB Keyboard + IRQ",
-        ],
-        footer="Press UP/DOWN/LEFT for Menu",
-    )
-
-
-def stop_demo():
-    running[0] = False
-
-
-menu = Menu(
-    display,
-    title="SETTINGS",
-    items=[
-        ChoiceItem("Refresh mode", ["FAST", "Quality"], value="FAST", on_change=on_mode),
-        ChoiceItem("Auto sleep", ["30s", "1m", "5m", "OFF"], value="1m", on_change=lambda v: print("Auto sleep ->", v)),
-        ChoiceItem("Poll cycle", ["5s", "15s", "30s", "60s"], value="5s", on_change=lambda v: print("Poll cycle ->", v)),
-        ToggleItem("Status LED", value=True, on_change=lambda v: print("Status LED ->", v)),
-        ActionItem("QR preview", tag="[QR]", on_select=show_qr_demo),
-        ActionItem("Device info", tag="[Info]", on_select=show_info),
-        ActionItem("Clean screen", tag="[Run]", on_select=display.force_clean),
-        ActionItem("Sleep & Exit", tag="[Quit]", on_select=stop_demo),
-    ],
-)
-
-print("Keyboard Demo ready! (serial_enabled={}, irq_enabled={})".format(inputs.serial_enabled, inputs.irq_enabled))
-menu.show()
-print("Menu shown. Use PC keyboard: Arrows/WASD, Enter/Space, Backspace.")
-
-try:
-    while running[0]:
-        keys = inputs.poll()
-        if keys:
-            print("Keys:", keys)
-            if menu.visible:
-                menu.handle_keys(keys)
-            else:
-                if any(k in ("UP", "DOWN", "LEFT", "CENTER") for k in keys):
-                    menu.show()
-        display.tick()
-        utime.sleep_ms(10)
-finally:
-    inputs.stop()
-    display.sleep()
-    print("Keyboard demo exited cleanly.")
+run_lab()
 """
 
 
@@ -157,7 +78,7 @@ def find_pico_port() -> str | None:
 def deploy_demo_files(no_copy_libs: bool) -> None:
     mpremote_cmd, env = find_mpremote()
     if not no_copy_libs:
-        for fname in ("epaper_2in66_b.py", "epaper_ui.py", "uQR.py"):
+        for fname in ("epaper_2in66_b.py", "epaper_ui.py", "epaper_lab.py", "uQR.py"):
             src = LIB_DIR / fname
             if src.is_file():
                 print(f"Syncing {fname} to Pico...", flush=True)
@@ -281,11 +202,11 @@ def main() -> int:
     t.start()
 
     if args.demo:
-        # Interrupt any running script cleanly and launch kb_demo
+        # Interrupt any running script cleanly and launch e-Paper Lab
         conn.write(b"\x03\x03")
         conn.flush()
         time.sleep(0.25)
-        conn.write(b"import sys; sys.modules.pop('kb_demo', None); import kb_demo\r")
+        conn.write(b"import sys; sys.modules.pop('epaper_lab', None); sys.modules.pop('kb_demo', None); import kb_demo\r")
         conn.flush()
 
     print("=" * 68)

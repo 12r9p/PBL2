@@ -213,6 +213,7 @@ firmware_paths = {
     "epaper_2in66_b": PICO_LIB / "epaper_2in66_b.py",
     "epaper_2in66": PICO_LIB / "epaper_2in66.py",
     "epaper_ui": PICO_LIB / "epaper_ui.py",
+    "epaper_lab": PICO_LIB / "epaper_lab.py",
     "uQR": PICO_LIB / "uQR.py",
 }
 

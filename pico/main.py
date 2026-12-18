@@ -395,7 +395,7 @@ def main():
                     print("Telemetry failed:", exc)
                 last_send = now
 
-            time.sleep_ms(10)
+            time.sleep_ms(2)
     finally:
         inputs.stop()
         display.sleep()
