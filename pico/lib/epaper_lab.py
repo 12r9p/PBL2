@@ -1198,7 +1198,7 @@ def _run_bad_apple_builtin_preview(display, inputs):
 
 
 def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
-    """Stream EPV1/EPV2 Bad Apple!! at ~10fps (gray-priority A2) with live ▲/▼ speed toggle."""
+    """Stream EPV1/EPV2/EPV3 Bad Apple!! at exact 1x real-time playback speed."""
     epd = display.epd
     prev_preset = epd.speed_preset
     prev_polish = display.polish_passes
@@ -1206,34 +1206,23 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
     prev_adapt = epd.adaptive_partial
     prev_lut = epd.lut
 
-    def _mk_video_lut(wf, bf, kb, kw):
-        return build_partial_lut(
-            swap_polarity=epd.partial_swap_polarity,
-            shake_frames=0,
-            reset_frames=0,
-            white_frames=wf,
-            black_frames=bf,
-            finish_black=0,
-            keep_black=kb,
-            keep_white=kw,
-            frame_rate_code=0x7,
-            vgh=epd.vgh,
-            vsh1=epd.vsh1,
-            vsh2=epd.vsh2,
-            vsl=epd.vsl,
-            vcom=epd.vcom,
-        )
-
-    # 3 clean zero-idle-voltage (kb=0, kw=0) video LUTs (UP/DOWN cycles during playback!):
-    #   0: 8FPS  (default, 112ms / 8.9fps) - crisp contrast + true 8fps, zero static flicker
-    #   1: ULTRA (128ms / 7.8fps)          - deepest silhouette contrast (~8fps)
-    #   2: 11FPS (88ms  / 11.4fps)         - ultra-fast light-stroke speed mode
-    video_modes = (
-        ("8FPS",  _mk_video_lut(12, 9, 0, 0)),
-        ("ULTRA", _mk_video_lut(14, 10, 0, 0)),
-        ("11FPS", _mk_video_lut(9, 6, 0, 0)),
+    # Single crisp zero-idle-voltage video LUT (~112ms @ FR7, kb=0, kw=0)
+    video_lut = build_partial_lut(
+        swap_polarity=epd.partial_swap_polarity,
+        shake_frames=0,
+        reset_frames=0,
+        white_frames=12,
+        black_frames=9,
+        finish_black=0,
+        keep_black=0,
+        keep_white=0,
+        frame_rate_code=0x7,
+        vgh=epd.vgh,
+        vsh1=epd.vsh1,
+        vsh2=epd.vsh2,
+        vsl=epd.vsl,
+        vcom=epd.vcom,
     )
-    mode_idx = 0
 
     try:
         display.set_mode(MODE_FAST)
@@ -1245,7 +1234,7 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
         except OSError:
             print("Bad Apple: {} not found, playing built-in preview.".format(path))
             epd.adaptive_partial = False
-            epd.lut = video_modes[mode_idx][1]
+            epd.lut = video_lut
             epd._loaded_lut = None
             _run_bad_apple_builtin_preview(display, inputs)
             return
@@ -1265,87 +1254,101 @@ def run_bad_apple(display, inputs=None, path="bad_apple.bin"):
                 return
 
             epd.adaptive_partial = False
-            epd.lut = video_modes[mode_idx][1]
+            epd.lut = video_lut
             epd._loaded_lut = None
 
             raw_bytes = ((w + 7) // 8) * h
             small_buf = bytearray(raw_bytes) if half_res else None
             delta_buf = bytearray(raw_bytes) if is_delta else None
+            decode_fn = _decode_epv3_frame if is_deflate else _decode_packbits
             full_rect = (0, 0, LANDSCAPE_WIDTH, LANDSCAPE_HEIGHT)
-            frame_period_ms = max(1, 1000 // max(1, fps))
-            paused = False
+            fps = max(1, int(fps))
             played = 0
-            print("Bad Apple {}: {}x{}, {} frames @ {}fps (Mode={}, UP/DOWN:Speed, CTR:Pause, LEFT:Exit)".format(
-                magic.decode(), w, h, frame_count, fps, video_modes[mode_idx][0]
+            print("Bad Apple {}: {}x{}, {} frames @ {}fps (1x real-time, CTR:Pause, LEFT:Exit)".format(
+                magic.decode(), w, h, frame_count, fps
             ))
 
             while True:
                 fh.seek(11)
-                last_kick_ms = time.ticks_ms()
-                for f_idx in range(frame_count):
+                play_start_ms = time.ticks_ms()
+                f_idx = 0
+                while f_idx < frame_count:
                     if inputs is not None:
                         keys = inputs.poll()
                         if any(k in ("LEFT", "BOOTSEL") for k in keys):
                             epd.finish_partial(wait=True)
                             return
-                        if "UP" in keys or "DOWN" in keys:
-                            epd.finish_partial(wait=True)
-                            mode_idx = (mode_idx + (1 if "DOWN" in keys else -1)) % len(video_modes)
-                            epd.lut = video_modes[mode_idx][1]
-                            epd._loaded_lut = None
-                            print("Bad Apple LUT ->", video_modes[mode_idx][0])
                         if "CENTER" in keys:
                             epd.finish_partial(wait=True)
-                            paused = not paused
-                            print("Bad Apple:", "Paused" if paused else "Resumed")
-                        while paused:
-                            keys = inputs.poll()
-                            if any(k in ("LEFT", "BOOTSEL") for k in keys):
-                                return
-                            if "CENTER" in keys:
-                                paused = False
-                                print("Bad Apple: Resumed")
-                                break
-                            time.sleep_ms(20)
+                            pause_t0 = time.ticks_ms()
+                            print("Bad Apple: Paused")
+                            while True:
+                                keys = inputs.poll()
+                                if any(k in ("LEFT", "BOOTSEL") for k in keys):
+                                    return
+                                if "CENTER" in keys:
+                                    play_start_ms = time.ticks_add(
+                                        play_start_ms,
+                                        time.ticks_diff(time.ticks_ms(), pause_t0),
+                                    ) if hasattr(time, "ticks_add") else (
+                                        play_start_ms + time.ticks_diff(time.ticks_ms(), pause_t0)
+                                    )
+                                    print("Bad Apple: Resumed")
+                                    break
+                                time.sleep_ms(20)
                     else:
                         if played >= 6:
                             epd.finish_partial(wait=True)
                             return
 
-                    # 1. Read & decode NEXT frame while SSD1680 is busy with PREVIOUS frame!
-                    len_bytes = fh.read(2)
-                    if len(len_bytes) < 2:
+                    # Compute target frame for exact 1x real-time playback.
+                    # If slightly behind wall clock, fast-forward delta state without
+                    # redrawing skipped frames so total duration matches 1.00x!
+                    now_ms = time.ticks_ms()
+                    target_idx = (max(0, time.ticks_diff(now_ms, play_start_ms)) * fps) // 1000
+                    if target_idx >= frame_count:
                         break
-                    plen = struct.unpack("<H", len_bytes)[0]
-                    payload = fh.read(plen)
-                    if len(payload) < plen:
-                        break
+                    decode_until = target_idx if target_idx > f_idx else f_idx
 
-                    decode_fn = _decode_epv3_frame if is_deflate else _decode_packbits
+                    while f_idx <= decode_until and f_idx < frame_count:
+                        len_bytes = fh.read(2)
+                        if len(len_bytes) < 2:
+                            f_idx = frame_count
+                            break
+                        plen = struct.unpack("<H", len_bytes)[0]
+                        payload = fh.read(plen)
+                        if len(payload) < plen:
+                            f_idx = frame_count
+                            break
+
+                        if half_res:
+                            if is_delta and f_idx > 0:
+                                decode_fn(payload, delta_buf)
+                                _xor_inplace(small_buf, delta_buf)
+                            else:
+                                decode_fn(payload, small_buf)
+                        else:
+                            if is_delta and f_idx > 0:
+                                decode_fn(payload, delta_buf)
+                                _xor_inplace(display.black_buf, delta_buf)
+                            else:
+                                decode_fn(payload, display.black_buf)
+                        f_idx += 1
+
+                    if f_idx > frame_count:
+                        break
                     if half_res:
-                        if is_delta and f_idx > 0:
-                            decode_fn(payload, delta_buf)
-                            _xor_inplace(small_buf, delta_buf)
-                        else:
-                            decode_fn(payload, small_buf)
                         _upscale_2x_148x76(small_buf, display.black_buf)
-                    else:
-                        if is_delta and f_idx > 0:
-                            decode_fn(payload, delta_buf)
-                            _xor_inplace(display.black_buf, delta_buf)
-                        else:
-                            decode_fn(payload, display.black_buf)
 
-                    # 2. Wait for previous partial refresh to finish (plus FPS pacing if ahead)
+                    # Wait for previous refresh to complete, then pace to exact 1x timestamp
                     epd.finish_partial(wait=True)
-                    now = time.ticks_ms()
-                    elapsed = time.ticks_diff(now, last_kick_ms)
-                    if played > 0 and elapsed < frame_period_ms:
-                        time.sleep_ms(frame_period_ms - elapsed)
+                    shown_frame = f_idx - 1
+                    due_ms = (shown_frame * 1000) // fps
+                    wait_ms = due_ms - time.ticks_diff(time.ticks_ms(), play_start_ms)
+                    if wait_ms > 2 and inputs is not None:
+                        time.sleep_ms(wait_ms)
 
-                    # 3. Rotate into epd.buffer_black and kick non-blocking partial immediately!
                     display._sync_black(full_rect)
-                    last_kick_ms = time.ticks_ms()
                     epd.start_partial(0, 0, epd.width, epd.height)
                     played += 1
                 epd.finish_partial(wait=True)
