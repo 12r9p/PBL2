@@ -54,6 +54,10 @@ HTTPS用CA証明書はGoogle Trust Servicesの公式リポジトリにあるGTS 
 
 Worker連携ではWi-Fi SSID/パスワードと `DEVICE_TOKEN` を `pico/config.py` に設定します。SSID/パスワードはこの例では空欄です。
 
+## BLEによる在室・退出判定（試作）
+
+M5StickCからBLE信号を送信し、Pico 2 WでRSSIを測定する独立した試作用コードです。セットアップ・判定条件・Thonny Plotterでの確認手順は [BLE在室判定ガイド](docs/ble_presence.md) を参照してください。既存の電子ペーパー・Worker用 `pico/main.py` はそのまま使用できます。
+
 ## Cloudflare Worker
 
 Node.js/npmが必要です。
