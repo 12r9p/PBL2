@@ -9,6 +9,8 @@ __pycache__/
 *.py[cod]
 pico/config.py
 pico/ca.pem
+pico/.env
+pico/device_token.txt
 .venv/
 
 

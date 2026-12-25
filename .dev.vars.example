@@ -1,2 +1,0 @@
-# Copy to .dev.vars and use a randomly generated local-only token.
-DEVICE_TOKEN=replace-with-a-random-local-token
